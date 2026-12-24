@@ -1,9 +1,6 @@
 package com.xaytag.app.data
 
 import android.content.Context
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
@@ -12,8 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.xaytag.app.core.Note
 import java.io.File
-import java.io.IOException
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -181,7 +176,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
             val time = file.nameWithoutExtension.substringAfter('_')
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    runCatching { notes.store.save("Recording $time.m4a") { toM4a(file, it) } }
+                    runCatching { notes.store.save("Recording $time.m4a") { AudioFiles.toM4a(file, it) } }
                         .getOrElse { e -> if (file.length() < 2000) throw e else file.inputStream().use { notes.store.save("Recording $time.aac", it) } }
                 }
             }
@@ -216,37 +211,5 @@ class Recorder(private val context: Context, private val notes: Notes) {
 
     private companion object {
         const val OWN = "own"
-    }
-
-    /** Packt den Ton ohne Qualitätsverlust um, damit Länge und Springen überall stimmen. */
-    private fun toM4a(from: File, to: File) {
-        val source = MediaExtractor()
-        try {
-            source.setDataSource(from.path)
-            if (source.trackCount == 0) throw IOException("Empty recording")
-            source.selectTrack(0)
-            val muxer = MediaMuxer(to.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            try {
-                val track = muxer.addTrack(source.getTrackFormat(0))
-                muxer.start()
-                val buffer = ByteBuffer.allocate(1 shl 16)
-                val info = MediaCodec.BufferInfo()
-                var count = 0
-                while (true) {
-                    val n = source.readSampleData(buffer, 0)
-                    if (n < 0) break
-                    info.set(0, n, source.sampleTime, MediaCodec.BUFFER_FLAG_KEY_FRAME)
-                    muxer.writeSampleData(track, buffer, info)
-                    count++
-                    source.advance()
-                }
-                if (count < 10) throw IOException("Empty recording")
-                muxer.stop()
-            } finally {
-                muxer.release()
-            }
-        } finally {
-            source.release()
-        }
     }
 }

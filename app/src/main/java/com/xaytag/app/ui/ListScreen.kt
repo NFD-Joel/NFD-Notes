@@ -130,6 +130,7 @@ fun Root(model: NotesModel) {
             Screen.DRAWING -> DrawScreen(model)
             Screen.RECORDER -> RecorderScreen(model)
             Screen.PLAYER -> PlayerScreen(model)
+            Screen.CUT -> AudioEditor(model)
         }
         model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 96.dp))

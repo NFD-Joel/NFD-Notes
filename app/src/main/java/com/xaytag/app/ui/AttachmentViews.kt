@@ -133,6 +133,7 @@ private fun ItemMenu(model: NotesModel, note: Note, a: Attachment, open: Boolean
     val context = LocalContext.current
     DropdownMenu(open, close) {
         if (a.kind == FileKind.DRAWING) DropdownMenuItem({ Text("Edit drawing") }, { close(); model.draw(a) })
+        if (model.canCut(a)) DropdownMenuItem({ Text("Edit recording") }, { close(); model.cut(note.id, a) })
         DropdownMenuItem({ Text("Open with another app") }, { close(); if (!model.store.open(context, a)) model.message = Message("No app can open this file") })
         DropdownMenuItem({ Text("Share") }, { close(); context.startActivity(model.store.shareIntent(listOf(a), null, null)) })
         DropdownMenuItem({ Text("Remove") }, { close(); model.detach(note.id, a) })

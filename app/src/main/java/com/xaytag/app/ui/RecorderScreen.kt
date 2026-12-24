@@ -2,7 +2,9 @@ package com.xaytag.app.ui
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.Canvas
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -38,23 +43,34 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -186,6 +202,7 @@ fun PlayerScreen(model: NotesModel) {
                 title = { Text(note.folder.substringAfterLast('/').ifEmpty { "Recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    if (model.canCut(file)) TextButton({ model.cut(note.id, file) }) { Text("Edit") }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                         DropdownMenu(menu, { menu = false }) {
@@ -203,7 +220,7 @@ fun PlayerScreen(model: NotesModel) {
         Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(0.6f))
             Box(Modifier.size(112.dp).background(colors.surfaceContainerHigh, CircleShape), Alignment.Center) { Icon(painterResource(R.drawable.mic), null, Modifier.size(52.dp), tint = colors.primary) }
-            Text(note.title, Modifier.padding(top = 24.dp), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            NameField(note.id, note.title) { model.rename(note.id, it) }
             Text(DateUtils.formatDateTime(context, note.created, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR), Modifier.padding(top = 6.dp), color = colors.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
             Text(clock(at.toLong()), style = MaterialTheme.typography.displayMedium.merge(DIGITS).copy(fontWeight = FontWeight.Light))
@@ -225,6 +242,42 @@ fun PlayerScreen(model: NotesModel) {
     }
     if (move) FolderDialog(model.notes.folders, { move = false }, { newFolder = true }) { model.move(setOf(note.id), it) }
     if (newFolder) NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = false }) { model.move(setOf(note.id), cleanFolder(it)) }
+}
+
+/** Antippen wählt den ganzen Namen aus, dann einfach neu schreiben. Leer lassen behält den alten. */
+@Composable
+private fun NameField(id: String, title: String, save: (String) -> Unit) {
+    val style = MaterialTheme.typography.headlineSmall.copy(textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface)
+    var text by remember(id) { mutableStateOf<TextFieldValue?>(null) }
+    val now = text
+    if (now == null) {
+        Text(
+            title, Modifier.padding(top = 20.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Rename") { text = TextFieldValue(title, TextRange(0, title.length)) }.padding(12.dp, 6.dp),
+            style = style, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    val focus = remember { FocusRequester() }
+    var had by remember { mutableStateOf(false) }
+    val latest by rememberUpdatedState(now)
+    fun done() {
+        val new = latest.text.trim()
+        if (text != null && new.isNotEmpty() && new != title) save(new)
+        text = null
+    }
+    val finish by rememberUpdatedState(::done)
+    BackHandler { finish() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Bildschirm verlassen, ohne auf Fertig zu tippen: der Name gilt trotzdem.
+    DisposableEffect(Unit) { onDispose { finish() } }
+    BasicTextField(
+        now, { text = it.copy(text = it.text.replace("\n", " ")) },
+        Modifier.padding(top = 20.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(10.dp)).padding(12.dp, 6.dp).focusRequester(focus).onFocusChanged {
+            if (it.isFocused) had = true else if (had) finish()
+        },
+        textStyle = style, singleLine = true, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { finish() }),
+    )
 }
 
 /** Aufnahme in der Liste: vorn abspielen, sonst den Player öffnen. */

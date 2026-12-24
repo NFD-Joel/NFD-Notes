@@ -399,6 +399,13 @@ class NotesTest {
         backup(listOf(a, b, c, n))
         assertEquals(listOf("Neu.m4a", "Trash/Idee.m4a", "Uni/Vorlesung Teil 1 (1).m4a", "Uni/Vorlesung Teil 1.md", "attachments/recordings.tsv"), files())
         same(listOf(a, b, c, n))
+        // Geschnitten: gleicher Name, neuer Ton
+        a = a.copy(files = listOf(attach("neu.m4a", "ton1")), rev = 3)
+        File(store(), a.files[0].file).writeText("geschnitten")
+        assertEquals(1, backup(listOf(a, b, c, n)))
+        assertEquals("geschnitten", File(tmp.root, "Neu.m4a").readText())
+        File(store(), a.files[0].file).writeText("ton1"); File(tmp.root, "Neu.m4a").writeText("ton1")
+        same(listOf(a, b, c, n))
         // Neu installiert, gleicher Ordner: nichts doppelt
         state.clear()
         backup(listOf(a, b, c, n))
@@ -435,5 +442,31 @@ class NotesTest {
         backup(listOf(old))
         backup(listOf(old.copy(recording = true, rev = 2)))
         assertEquals(listOf("Uni/Recording 2026-12-24 08.01.m4a", "attachments/recordings.tsv"), files())
+    }
+
+    @Test fun cutting() {
+        val c = Cut(listOf(Part(0, 10_000)))
+        val d = c.remove(3000, 6000)
+        assertEquals(listOf(Part(0, 3000), Part(6000, 10_000)), d.parts)
+        assertEquals(7000, d.length)
+        assertEquals(2999, d.toSource(2999)); assertEquals(6000, d.toSource(3000)); assertEquals(10_000, d.toSource(9000))
+        assertEquals(listOf(Part(2000, 3000), Part(6000, 7000)), d.keep(2000, 4000).parts)
+        assertEquals(listOf(Part(0, 2000), Part(7000, 10_000)), d.remove(2000, 4000).parts)
+        assertEquals(c, c.remove(5000, 5000))
+        assertEquals(listOf(Part(500, 10_000)), c.remove(0, 500).parts)
+        // Gegenprobe mit einer Liste
+        val r = java.util.Random(3)
+        repeat(2000) {
+            var cut = Cut(listOf(Part(0, 400))); var list = (0 until 400).toList()
+            repeat(6) {
+                val x = r.nextInt(list.size + 1); val y = x + r.nextInt(list.size - x + 1)
+                if (r.nextBoolean() && y > x) { cut = cut.keep(x, y); list = list.subList(x, y) } else if (y - x < list.size) { cut = cut.remove(x, y); list = list.subList(0, x) + list.subList(y, list.size) }
+            }
+            assertEquals(list, cut.parts.flatMap { it.from until it.to })
+            assertEquals(list, list.indices.map(cut::toSource))
+        }
+        val wave = ByteArray(200) { if (it in 60 until 120) 0 else 200.toByte() }
+        assertTrue(bars(wave, c, 0, 10_000, 50).let { it[0] > 0.7f && it[20] == 0f && it[49] > 0.7f })
+        assertTrue(bars(wave, d, 0, 7000, 50).all { it > 0.7f })
     }
 }

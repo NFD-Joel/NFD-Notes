@@ -412,6 +412,109 @@ class DeviceTest {
         assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
     }
 
+    /** Ton: laut von 0 bis 3 s, still bis 6 s, laut bis 10 s. */
+    private fun tone(to: File) {
+        val rate = 44100
+        val pcm = ShortArray(rate * 10) { i -> if (i / rate in 3..5) 0 else (kotlin.math.sin(i * 2 * Math.PI * 440 / rate) * 20000).toInt().toShort() }
+        val format = android.media.MediaFormat.createAudioFormat("audio/mp4a-latm", rate, 1).apply { setInteger("bitrate", 96000); setInteger("aac-profile", 2); setInteger("max-input-size", 1 shl 16) }
+        val c = android.media.MediaCodec.createEncoderByType("audio/mp4a-latm")
+        c.configure(format, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
+        c.start()
+        val muxer = android.media.MediaMuxer(to.path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val info = android.media.MediaCodec.BufferInfo()
+        var at = 0; var fed = false; var track = -1
+        while (true) {
+            if (!fed) c.dequeueInputBuffer(5000).takeIf { it >= 0 }?.let { i ->
+                val n = minOf(1024, pcm.size - at)
+                val time = at * 1_000_000L / rate
+                if (n <= 0) { c.queueInputBuffer(i, 0, 0, time, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); fed = true }
+                else { c.getInputBuffer(i)!!.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer().put(pcm, at, n); c.queueInputBuffer(i, 0, n * 2, time, 0); at += n }
+            }
+            val o = c.dequeueOutputBuffer(info, 5000)
+            if (o == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { track = muxer.addTrack(c.outputFormat); muxer.start() }
+            if (o < 0) continue
+            if (info.size > 0 && info.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) muxer.writeSampleData(track, c.getOutputBuffer(o)!!, info)
+            c.releaseOutputBuffer(o, false)
+            if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+        }
+        muxer.stop(); muxer.release(); c.stop(); c.release()
+    }
+
+    private fun wave(a: com.xaytag.app.core.Attachment) = com.xaytag.app.data.AudioFiles.wave(context, app.notes.store.file(a)) { true }!!.map { it.toInt() and 0xFF }
+    private fun length(a: com.xaytag.app.core.Attachment) = kotlinx.coroutines.runBlocking { app.notes.store.length(a) }
+
+    @Test fun renameAndCut() {
+        val a = app.notes.store.save("Ton.m4a") { tone(it) }
+        val now = System.currentTimeMillis()
+        main { app.notes.put(listOf(Note("ton", "Alter Name", "", created = now, modified = now, files = listOf(a), recording = true))) }
+        val full = wave(a)
+        assertTrue("${full.size}", full.size in 198..204)
+        assertTrue("$full", full.subList(5, 55).all { it > 100 } && full.subList(65, 115).all { it < 20 } && full.subList(125, 195).all { it > 100 })
+        launch()
+        tap("Alter Name")
+        // Name antippen, alles ist ausgewählt, neu schreiben
+        tap("Alter Name")
+        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5000)
+        Thread.sleep(1000)
+        shot("40-rename")
+        keys("Neuer Name")
+        enter()
+        waitFor("nicht umbenannt: ${only().title}") { only().title == "Neuer Name" }
+        see("Neuer Name")
+        tap("Edit")
+        val w = obj("Waveform").visibleBounds
+        waitFor("kein Bild") { !device.hasObject(By.clazz("android.widget.ProgressBar")) }
+        Thread.sleep(800)
+        shot("41-editor")
+        // Griffe auf 30 und 60 Prozent ziehen
+        val pad = (32 * context.resources.displayMetrics.density).toInt()
+        fun x(p: Int) = w.left + pad + (w.width() - 2 * pad) * p / 100
+        device.swipe(x(0), w.centerY(), x(30), w.centerY(), 40)
+        device.swipe(x(100), w.centerY(), x(60), w.centerY(), 40)
+        see("Selected: ")
+        tap("End later")
+        shot("42-selected")
+        tap("Play")
+        waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
+        waitFor("hält am Ende der Auswahl nicht an") { !main { com.xaytag.app.data.Sound.playing } }
+        tap("Cut out")
+        Thread.sleep(1000)
+        shot("43-cut")
+        // Rückgängig und wieder
+        tap("Undo")
+        see("of 0:09.")
+        tap("Redo")
+        see("of 0:06.")
+        // Zurück fragt nach
+        tap("Close editor")
+        see("Discard changes?")
+        tap("Cancel")
+        tap("Save")
+        tap("Save as copy")
+        waitFor("Kopie fehlt") { main { app.notes.all!!.size } == 2 }
+        val copy = main { app.notes.all!!.single { it.id != "ton" } }
+        assertEquals("Neuer Name (edited)", copy.title)
+        assertTrue(copy.recording && length(copy.files[0]) in 6300..7600)
+        val rest = wave(copy.files[0])
+        assertTrue("$rest", rest.count { it < 20 } <= 12 && rest.count { it > 100 } > 115)
+        assertEquals(a, main { app.notes["ton"]!!.files.single() })
+        // Kopie: nur den Anfang behalten und ersetzen, dann rückgängig
+        see("Neuer Name (edited)")
+        tap("Edit")
+        obj("Waveform")
+        device.swipe(x(100), w.centerY(), x(40), w.centerY(), 40)
+        see("Selected: ")
+        tap("Keep only this")
+        Thread.sleep(500)
+        tap("Save")
+        tap("Replace")
+        waitFor("nicht ersetzt") { main { app.notes[copy.id]!!.files.single() } != copy.files[0] }
+        assertTrue(length(main { app.notes[copy.id]!!.files.single() }) in 2300..3400)
+        shot("44-replaced")
+        tap("Undo")
+        waitFor("nicht zurück") { main { app.notes[copy.id]!!.files.single() } == copy.files[0] }
+    }
+
     @Test fun recordIntoNoteAndDiscard() {
         put("Ton" to "")
         launch()

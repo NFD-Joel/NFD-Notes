@@ -45,7 +45,7 @@ sealed interface Place {
     data object Trash : Place
 }
 
-enum class Screen { LIST, EDITOR, SETTINGS, DRAWING, RECORDER, PLAYER }
+enum class Screen { LIST, EDITOR, SETTINGS, DRAWING, RECORDER, PLAYER, CUT }
 
 data class Message(val text: String, val action: String = "Undo", val undo: (() -> Unit)? = null)
 
@@ -121,6 +121,7 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
             screen == Screen.DRAWING -> closeDrawing()
             // Die Aufnahme läuft weiter, unten in der Liste ist sie zu sehen.
             screen == Screen.RECORDER || screen == Screen.PLAYER -> screen = Screen.LIST
+            screen == Screen.CUT -> closeCutter()
             screen == Screen.EDITOR -> closeEditor()
             screen == Screen.SETTINGS -> screen = Screen.LIST
             selection.isNotEmpty() -> selection = emptySet()
@@ -249,6 +250,73 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun rename(id: String, name: String) = notes.change(listOf(id)) { it.copy(title = name) }
 
+    // ---- Schneiden
+
+    var cutting by mutableStateOf<AudioEdit?>(null)
+        private set
+    private var cutFrom = Screen.LIST
+
+    fun canCut(a: Attachment) = a.file.substringAfterLast('.') in setOf("m4a", "aac")
+
+    fun cut(noteId: String, a: Attachment) {
+        saveNow()
+        Sound.stop()
+        viewModelScope.launch {
+            val length = store.length(a)
+            if (length < 1000) {
+                message = Message(if (length == 0) "This recording can't be edited" else "This recording is too short to edit")
+                return@launch
+            }
+            cutFrom = screen
+            cutting = AudioEdit(app, viewModelScope, noteId, a, store.file(a), length)
+            screen = Screen.CUT
+        }
+    }
+
+    fun closeCutter(sure: Boolean = false) {
+        val e = cutting ?: return
+        if (e.changed && !sure) {
+            e.askClose = true
+            return
+        }
+        screen = cutFrom
+        cutting = null
+        e.close()
+    }
+
+    /** Das Original wird nie überschrieben, sondern ausgetauscht. So geht auch danach noch Rückgängig. */
+    fun saveCut(replace: Boolean) {
+        val e = cutting ?: return
+        viewModelScope.launch {
+            val old = e.attachment
+            val name = old.name.substringBeforeLast('.') + (if (replace) "" else " (edited)") + ".m4a"
+            val new = runCatching { e.result()?.let { f -> withContext(Dispatchers.IO) { f.inputStream().use { store.save(name, it) } } } }.getOrNull()
+            if (new == null) {
+                message = Message("The edited recording could not be saved")
+                return@launch
+            }
+            val n = notes[e.noteId]
+            closeCutter(true)
+            if (n == null) return@launch
+            if (replace) {
+                notes.change(listOf(n.id)) { x -> x.copy(files = x.files.map { if (it == old) new else it }) }
+                message = Message("Recording changed") {
+                    Sound.stop()
+                    notes.change(listOf(n.id)) { x -> x.copy(files = x.files.map { if (it == new) old else it }) }
+                }
+            } else if (n.recording) {
+                val now = System.currentTimeMillis()
+                val copy = n.copy(id = UUID.randomUUID().toString(), title = n.title + " (edited)", pinned = false, modified = now, rev = 1, files = listOf(new))
+                notes.put(listOf(copy))
+                if (screen == Screen.PLAYER) playerId = copy.id
+                message = Message("Saved as a copy")
+            } else {
+                notes.change(listOf(n.id), touch = true) { x -> x.copy(files = x.files.flatMap { if (it == old) listOf(it, new) else listOf(it) }) }
+                message = Message("Saved as a copy")
+            }
+        }
+    }
+
     fun showRecorder() {
         closeEditor()
         screen = Screen.RECORDER
@@ -331,6 +399,7 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
     override fun onCleared() {
         saveNow()
         Sound.stop()
+        cutting?.close()
     }
 
     // ---- Anhänge

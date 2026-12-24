@@ -61,9 +61,9 @@ object Backup {
         val listings = HashMap<List<String>, MutableSet<String>>()
         fun names(dir: List<String>) = listings.getOrPut(dir) { tree.list(dir).mapTo(HashSet()) { it.name.lowercase() } }
         val index by lazy {
-            if (INDEX.last() in names(listOf(ATTACHMENTS))) runCatching { readIndex(String(tree.read(INDEX), Charsets.UTF_8)).associate { it.path to it.note.id } }.getOrDefault(emptyMap()) else emptyMap()
+            if (INDEX.last() in names(listOf(ATTACHMENTS))) runCatching { readIndex(String(tree.read(INDEX), Charsets.UTF_8)).associate { it.path to it.note } }.getOrDefault(emptyMap()) else emptyMap()
         }
-        fun isOurs(path: List<String>, id: String) = if (!path.last().endsWith(".md")) index[path.joinToString("/")] == id else runCatching {
+        fun isOurs(path: List<String>, id: String) = if (!path.last().endsWith(".md")) index[path.joinToString("/")]?.id == id else runCatching {
             fromMarkdown(String(tree.read(path), Charsets.UTF_8), path.last(), "", 0).id == id
         }.getOrDefault(false)
 
@@ -85,7 +85,7 @@ object Backup {
                 changes++
             }
             // Nach einer Neuinstallation weiß nur noch die Liste, welche Tondatei wem gehört.
-            val old = saved[note.id] ?: index.entries.firstOrNull { sound != null && it.value == note.id }?.let { Saved(it.key, -1) }
+            val old = saved[note.id] ?: index.entries.firstOrNull { sound != null && it.value.id == note.id }?.let { Saved(it.key, -1) }
             val dir = if (note.trashed != null) listOf(TRASH_FOLDER) else note.folder.split('/').filter { it.isNotEmpty() }
             val base = fileBase(note)
             val oldPath = old?.path?.split('/')
@@ -105,7 +105,8 @@ object Backup {
                 candidate
             }
             if (sound == null) tree.write(path, toMarkdown(note, path.size - 1).toByteArray())
-            else if (!stays) {
+            // Geschnitten: gleicher Platz, aber andere Tondatei.
+            else if (!stays || index[path.joinToString("/")]?.files?.first()?.file != note.files[0].file) {
                 if (!sound.isFile) continue
                 tree.put(path, sound)
             }
