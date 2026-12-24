@@ -12,7 +12,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.content.edit
 import com.xaytag.app.App
-import com.xaytag.app.MainActivity
+import com.xaytag.app.AppActivity
 import com.xaytag.app.R
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.nextTime
@@ -86,7 +86,7 @@ class Reminders(private val context: Context, private val notes: Notes) {
         )
         fun button(icon: Int, text: String, action: String) = Notification.Action.Builder(Icon.createWithResource(context, icon), text, act(action)).build()
         val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java).setAction(OPEN).setData(android.net.Uri.fromParts("note", n.id, null)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            context, 0, Intent(context, AppActivity::class.java).setAction(OPEN).setData(android.net.Uri.fromParts("note", n.id, null)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // Gesperrt: weder Titel noch Text, denn die Nachricht ist auch ohne Entsperren zu sehen.
         val title = if (n.locked) (if (n.recording) "Locked recording" else "Locked note") else n.heading.ifEmpty { "Reminder" }

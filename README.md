@@ -4,6 +4,7 @@ Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet 
 
 **Stand:** 0.5, frühe Testversion. Richte gleich die Sicherung ein.
 
+- App-Icon in 16 Farben, wählbar in den Einstellungen
 - Text mit Formatierung beim Schreiben, Checklisten, Links
 - Sprachrekorder: Aufnahmen liegen als eigene Einträge in denselben Ordnern, auch bei ausgeschaltetem Bildschirm. Oder direkt in einer Notiz. Schneiden ohne Qualitätsverlust
 - Fotos, Videos, Dateien und Zeichnungen als Anhang

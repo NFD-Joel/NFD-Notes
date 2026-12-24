@@ -64,7 +64,7 @@ class DeviceTest {
     }
 
     private fun launch() {
-        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        context.startActivity(Intent(context, AppActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         obj("Notes")
     }
 
@@ -423,7 +423,7 @@ class DeviceTest {
 
     @Test fun sharedText() {
         context.startActivity(
-            Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Seite")
+            Intent(Intent.ACTION_SEND).setClass(context, AppActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Seite")
                 .putExtra(Intent.EXTRA_TEXT, "https://example.org").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         see("Seite")
@@ -901,7 +901,7 @@ class DeviceTest {
         )!!
         context.contentResolver.openOutputStream(uri)!!.use { it.write(file.readBytes()) }
         context.startActivity(
-            Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
+            Intent(Intent.ACTION_SEND).setClass(context, AppActivity::class.java).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         waitFor("Bild fehlt") { main { app.notes.all!!.singleOrNull() }?.files?.size == 1 }
@@ -942,5 +942,49 @@ class DeviceTest {
         assertEquals(with, db.notes().single())
         db.close()
         context.deleteDatabase("old.db")
+    }
+
+    private fun launchers() = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName), 0).map { it.activityInfo.name.substringAfterLast('.') }
+
+    @Test fun iconColors() {
+        assertEquals(listOf("MainActivity"), launchers())
+        // Icon auf den Startbildschirm legen, um zu sehen, was beim Umfärben damit passiert
+        device.pressHome()
+        Thread.sleep(1500)
+        device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 5, 20)
+        device.wait(Until.findObject(By.text("NFD Notes")), 6000)?.let { it.visibleCenter.let { p -> device.drag(p.x, p.y, device.displayWidth / 2, device.displayHeight / 2, 120) } }
+        Thread.sleep(1500)
+        device.pressHome()
+        shot("80-home-blue")
+        val onHome = device.hasObject(By.text("NFD Notes"))
+        try {
+            launch()
+            tap("Folders")
+            tap("Settings")
+            tap("App icon")
+            obj("Soft grey")
+            shot("81-picker")
+            tap("Soft violet")
+            waitFor("nicht umgestellt: ${launchers()}") { launchers() == listOf("IconSoftViolet") }
+            Thread.sleep(4000)
+            val stays = device.hasObject(By.desc("Soft violet"))
+            shot("82-picked")
+            device.pressHome()
+            Thread.sleep(3000)
+            shot("83-home-violet")
+            android.util.Log.e("NFD", "Startbildschirm vorher $onHome, nachher ${device.hasObject(By.text("NFD Notes"))}; App bleibt offen: $stays")
+            // Startet über das neue Icon, Teilen und Erinnerungen hängen nicht an der Farbe
+            context.startActivity(context.packageManager.getLaunchIntentForPackage(context.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            obj("Notes")
+            launch()
+            tap("Folders")
+            tap("Settings")
+            tap("App icon")
+            tap("Green")
+            waitFor("nicht umgestellt: ${launchers()}") { launchers() == listOf("IconGreen") }
+        } finally {
+            com.xaytag.app.ui.AppIcon(context, "com.xaytag.app.MainActivity", "com.xaytag.app.Icon").choose(com.xaytag.app.ui.ICON_COLORS[0])
+        }
+        assertEquals(listOf("MainActivity"), launchers())
     }
 }

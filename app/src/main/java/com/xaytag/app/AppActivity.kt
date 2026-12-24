@@ -16,7 +16,7 @@ import com.xaytag.app.ui.Root
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class AppActivity : ComponentActivity() {
     private val model: NotesModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {

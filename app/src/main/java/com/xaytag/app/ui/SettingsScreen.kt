@@ -66,6 +66,11 @@ fun SettingsScreen(model: NotesModel) {
                     supportingContent = { Text("Small colored squares in the lists. Turn off to keep everything grey. Marked text stays marked.") }, trailingContent = { Switch(notes.accents, null) },
                 )
             }
+            item {
+                val icon = rememberAppIcon("com.xaytag.app.MainActivity", "com.xaytag.app.Icon")
+                var now by remember { mutableStateOf(icon.current) }
+                IconPicker("App icon", R.drawable.ic_fg, icon, now) { now = it }
+            }
             item { Header("Backup") }
             item {
                 val folder = notes.backupFolder

@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.IBinder
 import com.xaytag.app.App
-import com.xaytag.app.MainActivity
+import com.xaytag.app.AppActivity
 import com.xaytag.app.R
 
 /** Läuft nur, während aufgenommen oder abgespielt wird. Ohne sie würde Android den Ton im Hintergrund abschalten. */
@@ -57,7 +57,7 @@ class AudioService : Service() {
         return Notification.Builder(this, "audio")
             .setSmallIcon(if (recorder.active) R.drawable.mic else R.drawable.note)
             .setContentTitle(if (recorder.active) (if (still) "Recording paused" else "Recording") else "Playing recording")
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags))
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, AppActivity::class.java), flags))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior31()
             .apply {
