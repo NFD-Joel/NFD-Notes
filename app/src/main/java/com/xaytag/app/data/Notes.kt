@@ -55,6 +55,9 @@ class Notes(private val context: Context) {
     var hintClosed by mutableStateOf(prefs.getBoolean("hintClosed", false))
         private set
     private var backupJob: Job? = null
+    /** Ist die App gerade zu sehen? */
+    var visible = false
+    var onLoaded: () -> Unit = {}
 
     init {
         scope.launch {
@@ -64,6 +67,7 @@ class Notes(private val context: Context) {
                 emptyOldTrash()
                 val used = all.orEmpty().flatMapTo(HashSet()) { n -> n.files.map { it.file } }
                 write { store.clean(used) }
+                onLoaded()
                 backup()
             }.onFailure { error = "Your notes could not be read: ${it.message}" }
         }

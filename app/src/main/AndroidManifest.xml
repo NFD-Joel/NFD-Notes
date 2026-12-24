@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Nur für Sprachnotizen. Neue Berechtigungen auch in app.properties erlauben. -->
+    <!-- Nur für Aufnahmen und ihre Wiedergabe. Neue Berechtigungen auch in app.properties erlauben. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
@@ -35,6 +39,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".data.AudioService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -48,6 +48,8 @@ class DeviceTest {
         waitFor("nicht geladen") { main { app.notes.all } != null }
         main {
             app.notes.chooseBackup(null)
+            if (app.recorder.active) app.recorder.discard()
+            com.xaytag.app.data.Sound.stop()
             app.notes.remove(app.notes.all!!.map { it.id })
             app.notes.folders.toList().forEach(app.notes::removeFolder)
         }
@@ -321,31 +323,121 @@ class DeviceTest {
         waitFor("nicht zurück") { only().files.size == 1 }
     }
 
-    @Test fun recordAndPlay() {
+    private fun allow() {
+        for (id in listOf("permission_allow_foreground_only_button", "permission_allow_button")) {
+            device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile(".*:id/$id"))), 4000)?.click()
+        }
+    }
+
+    @Test fun recordAsNote() {
+        main { app.notes.addFolder("Uni") }
+        launch()
+        obj("Folders").click()
+        tap("Uni")
+        tap("Record")
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != 0) allow()
+        obj("Stop and save")
+        // Während der Aufnahme mitschreiben
+        field(1).click()
+        keys("Wichtig fuer die Pruefung")
+        Thread.sleep(1500)
+        shot("22-recording")
+        tap("Pause recording")
+        val before = main { app.recorder.elapsed }
+        Thread.sleep(1500)
+        assertEquals(before, main { app.recorder.elapsed })
+        tap("Resume recording")
+        // Im Hintergrund geht es weiter
+        device.pressHome()
+        Thread.sleep(3000)
+        assertTrue(main { app.recorder.active && !app.recorder.paused && app.recorder.elapsed > before + 2000 })
+        device.openNotification()
+        Thread.sleep(1500)
+        shot("26-notification")
+        device.pressBack()
+        val copy = File(context.cacheDir, "halb.aac")
+        main { app.recorder.raw!! }.copyTo(copy, true)
+        launch()
+        shot("27-list-recording")
+        val total = main { app.recorder.elapsed }
+        tap("Stop and save")
+        waitFor("Aufnahme fehlt") { only().files.size == 1 }
+        val n = only()
+        assertEquals("Uni", n.folder)
+        assertEquals("Wichtig fuer die Pruefung", n.body)
+        assertTrue(n.title, n.title.startsWith("Recording 20"))
+        val a = n.files.single()
+        assertTrue(a.name, a.name.endsWith(".m4a"))
+        val length = kotlinx.coroutines.runBlocking { app.notes.store.length(a) }
+        assertTrue("$length statt $total", length in (total - 1500).toInt()..(total + 1500).toInt())
+        assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
+        obj("Folders").click()
+        tap("Recordings")
+        tap("Play ${n.title}")
+        waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
+        shot("23-recordings")
+        tap(n.title)
+        see("+10 s")
+        shot("28-playing")
+        tap("1×")
+        see("1.5×")
+        waitFor("hört nicht auf") { main { com.xaytag.app.data.Sound.current } == null }
+        // Abgebrochene Aufnahme wird beim nächsten Start gerettet
+        copy.copyTo(File(app.recorder.dir, "weg_2026-01-02 03.04.05.aac"))
+        main { app.recorder.recover() }
+        waitFor("nicht gerettet") { main { app.notes["weg"] }?.files?.size == 1 }
+        assertEquals("Recording 2026-01-02 03.04", main { app.notes["weg"]!!.title })
+        assertTrue(kotlinx.coroutines.runBlocking { app.notes.store.length(app.notes["weg"]!!.files.single()) } > 2000)
+    }
+
+    @Test fun recordIntoNoteAndDiscard() {
         put("Ton" to "")
         launch()
         tap("Ton")
         tap("Attach")
-        tap("Voice note")
-        device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile(".*permission_allow_foreground_only_button"))), 5000)?.click()
-        see("Recording")
-        Thread.sleep(2500)
-        shot("22-recording")
-        tap("Save")
-        waitFor("Aufnahme fehlt") { only().files.size == 1 }
-        val a = only().files.single()
-        assertTrue(a.name, a.name.startsWith("Voice note ") && app.notes.store.file(a).length() > 1000)
-        tap("Play")
-        waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
-        shot("23-voice")
-        waitFor("hört nicht auf") { main { com.xaytag.app.data.Sound.current } == null }
-        // App verlassen speichert die Aufnahme
-        tap("Attach")
-        tap("Voice note")
-        see("Recording")
+        tap("Recording")
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != 0) allow()
+        obj("Stop and save")
         Thread.sleep(1500)
-        device.pressHome()
-        waitFor("zweite Aufnahme fehlt") { only().files.size == 2 }
+        tap("Stop and save")
+        waitFor("Aufnahme fehlt") { only().files.size == 1 }
+        tap("Back")
+        // Verwerfen hinterlässt keine leere Notiz
+        tap("Record")
+        obj("Stop and save")
+        tap("Discard recording")
+        tap("Discard")
+        waitFor("Notiz blieb") { main { app.notes.all!!.size } == 1 }
+        assertFalse(main { app.recorder.active })
+        see("NFD Notes")
+    }
+
+    @Test fun marksStayHidden() {
+        launch()
+        tap("New note")
+        field(1).click()
+        tap("Bold")
+        keys("sehr wichtig ")
+        assertEquals("sehr wichtig ", field(1).text)
+        shot("29-bold")
+        tap("Bold")
+        keys("normal")
+        waitFor("falsch: ${body()}") { body() == "**sehr wichtig** normal" }
+        assertEquals("sehr wichtig normal", field(1).text)
+        repeat(8) { device.pressDelete() }
+        waitFor("falsch gelöscht: ${body()}") { body() == "**sehr wichti**" }
+        enter()
+        tap("Heading")
+        keys("Titel")
+        waitFor("Überschrift: ${body()}") { body() == "**sehr wichti**\n# Titel" }
+        assertEquals("sehr wichti\nTitel", field(1).text)
+        // Lange drücken wählt ein Wort, dann unfett
+        val f = field(1).visibleBounds
+        device.swipe(f.left + 200, f.top + 30, f.left + 200, f.top + 30, 200)
+        Thread.sleep(700)
+        shot("30-selected")
+        tap("Bold")
+        waitFor("nicht aufgeteilt: ${body()}") { body().startsWith("sehr **wichti**") || body().startsWith("**sehr** wichti") }
     }
 
     @Test fun sharedPictureAndViewer() {

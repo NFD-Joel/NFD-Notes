@@ -4,25 +4,32 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import com.xaytag.app.data.Notes
+import com.xaytag.app.data.Recorder
 
 /** Sichert, sobald man die App verlässt. */
 class App : Application(), Application.ActivityLifecycleCallbacks {
     lateinit var notes: Notes
+        private set
+    lateinit var recorder: Recorder
         private set
     private var visible = 0
 
     override fun onCreate() {
         super.onCreate()
         notes = Notes(this)
+        recorder = Recorder(this, notes)
+        notes.onLoaded = recorder::recover
         registerActivityLifecycleCallbacks(this)
     }
 
     override fun onActivityStarted(activity: Activity) {
         visible++
+        notes.visible = true
     }
 
     override fun onActivityStopped(activity: Activity) {
         visible--
+        notes.visible = visible > 0
         if (visible <= 0 && !activity.isChangingConfigurations) notes.backup()
     }
 

@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Path
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -23,6 +24,7 @@ import com.xaytag.app.core.FileKind
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -100,6 +102,14 @@ class Attachments(private val context: Context) {
     }
 
     fun drawing(a: Attachment): Drawing? = runCatching { Drawing.fromSvg(file(a).readText()) }.getOrNull()
+
+    private val lengths = ConcurrentHashMap<String, Int>()
+
+    /** Länge einer Aufnahme in Millisekunden, 0 wenn unbekannt. */
+    fun knownLength(a: Attachment) = lengths[a.file] ?: 0
+    suspend fun length(a: Attachment): Int = lengths[a.file] ?: withContext(Dispatchers.IO) {
+        runCatching { MediaMetadataRetriever().use { it.setDataSource(file(a).path); it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toInt() } }.getOrNull()?.also { lengths[a.file] = it } ?: 0
+    }
 
     // ---- Vorschaubilder
 

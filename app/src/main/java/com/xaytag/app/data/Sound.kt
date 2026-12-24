@@ -1,57 +1,17 @@
 package com.xaytag.app.data
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.MediaRecorder
-import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
-
-/** Nimmt nur auf, solange der Aufnahmedialog offen und die App zu sehen ist. */
-class Recorder(private val context: Context) {
-    private var recorder: MediaRecorder? = null
-    private var file: File? = null
-    var since = 0L
-        private set
-
-    fun start() {
-        val target = File(context.cacheDir, "recording.m4a").apply { delete() }
-        @Suppress("DEPRECATION")
-        val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
-        try {
-            r.setAudioSource(MediaRecorder.AudioSource.MIC)
-            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            r.setAudioSamplingRate(44_100)
-            r.setAudioEncodingBitRate(96_000)
-            r.setOutputFile(target)
-            r.prepare()
-            r.start()
-        } catch (e: Exception) {
-            r.release()
-            throw e
-        }
-        recorder = r
-        file = target
-        since = System.currentTimeMillis()
-    }
-
-    val level: Float get() = runCatching { (recorder?.maxAmplitude ?: 0) / 32_767f }.getOrDefault(0f)
-
-    /** null: zu kurz oder nichts aufgenommen. */
-    fun stop(): File? {
-        val r = recorder ?: return null
-        recorder = null
-        val ok = runCatching { r.stop() }.isSuccess
-        r.release()
-        return file?.takeIf { ok && it.length() > 0 }
-    }
-}
 
 /** Spielt immer nur eine Aufnahme gleichzeitig. Nur vom Hauptthread benutzen. */
 object Sound {
@@ -63,11 +23,38 @@ object Sound {
         private set
     val position get() = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
 
+    var speed by mutableStateOf(1f)
+        private set
+    private var app: Context? = null
+
+    /** Kopfhörer abgezogen: nicht plötzlich laut weiterspielen. */
+    private val unplugged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (playing) pause()
+        }
+    }
+
+    /** Anhalten oder weiterspielen. */
+    fun pause() {
+        val p = player ?: return
+        if (p.isPlaying) p.pause() else begin(p)
+        playing = p.isPlaying
+        app?.let(AudioService::refresh)
+    }
+
+    private fun begin(p: MediaPlayer) {
+        p.start()
+        if (p.playbackParams.speed != speed) p.playbackParams = p.playbackParams.setSpeed(speed)
+    }
+
+    fun nextSpeed() {
+        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+        player?.let { if (it.isPlaying) begin(it) }
+    }
+
     fun toggle(context: Context, file: File): Boolean {
         if (current == file.name) {
-            val p = player ?: return false
-            if (p.isPlaying) p.pause() else p.start()
-            playing = p.isPlaying
+            pause()
             return true
         }
         stop()
@@ -82,10 +69,14 @@ object Sound {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attributes).setOnAudioFocusChangeListener { if (it < 0) stop() }.build()
             manager.requestAudioFocus(request)
             focus = { manager.abandonAudioFocusRequest(request) }
-            p.start()
+            begin(p)
             player = p
             current = file.name
             playing = true
+            app = context.applicationContext.also {
+                it.registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                AudioService.refresh(it)
+            }
         }.onFailure { p.release() }.isSuccess
     }
 
@@ -100,5 +91,10 @@ object Sound {
         focus = null
         current = null
         playing = false
+        app?.let {
+            app = null
+            runCatching { it.unregisterReceiver(unplugged) }
+            AudioService.refresh(it)
+        }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomAppBar
@@ -44,6 +46,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -58,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -82,6 +86,7 @@ import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.checkCount
 import com.xaytag.app.data.Attachments
+import com.xaytag.app.data.Sound
 import com.xaytag.app.data.plural
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -103,6 +108,12 @@ fun Root(model: NotesModel) {
         model.notes.error?.let {
             model.message = Message(it)
             model.notes.error = null
+        }
+    }
+    LaunchedEffect(model.recorder.message) {
+        model.recorder.message?.let {
+            model.message = Message(it)
+            model.recorder.message = null
         }
     }
     BackHandler(model.canGoBack) { model.back() }
@@ -129,6 +140,7 @@ private fun ListScreen(model: NotesModel) {
     var move by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var erase by remember { mutableStateOf<Set<String>?>(null) }
+    val record = rememberRecord(model, true)
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
 
     ModalNavigationDrawer(
@@ -160,9 +172,13 @@ private fun ListScreen(model: NotesModel) {
             },
             bottomBar = {
                 if (selected.isNotEmpty()) SelectionBar(model, trash, selected, { move = true }) { erase = selected }
+                else RecordBar(model, Modifier.navigationBarsPadding())
             },
             floatingActionButton = {
-                if (selected.isEmpty() && !trash && !model.searching) FloatingActionButton({ model.new() }) { Icon(Icons.Default.Add, "New note") }
+                if (selected.isEmpty() && !trash && !model.searching) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (!model.recorder.active) SmallFloatingActionButton(record, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) { Icon(painterResource(R.drawable.mic), "Record") }
+                    FloatingActionButton({ model.new() }) { Icon(Icons.Default.Add, "New note") }
+                }
             },
         ) { insets ->
             Column(Modifier.padding(insets).fillMaxSize()) {
@@ -175,6 +191,7 @@ private fun ListScreen(model: NotesModel) {
                         when {
                             model.searching -> if (model.query.isBlank()) "Search all notes." else "Nothing found."
                             trash -> "The trash is empty."
+                            place == Place.Recordings -> "No recordings yet. Tap the microphone to start one."
                             else -> "No notes yet. Tap + to write one."
                         },
                     )
@@ -184,10 +201,10 @@ private fun ListScreen(model: NotesModel) {
                             Modifier.fillMaxSize().dragSelect(
                                 model.listState, order, selected, { at -> model.listState.indexAt(at)?.let(order::getOrNull) },
                             ) { model.selection = it },
-                            model.listState, contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                            model.listState, contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 160.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(list, key = { it.id }) { note ->
-                                NoteRow(model.store, note, note.id in selected, place !is Place.Folder || model.searching, trash, {
+                                NoteRow(model, note, note.id in selected, place !is Place.Folder || model.searching, trash, {
                                     if (selected.isNotEmpty()) model.toggle(note.id)
                                     else if (trash) model.message = Message("Restore this note to open it") { model.restore(setOf(note.id)) }.copy(text = "This note is in the trash")
                                     else model.open(note.id)
@@ -211,6 +228,7 @@ private fun ListScreen(model: NotesModel) {
 
 private fun placeName(place: Place) = when (place) {
     Place.All -> "NFD Notes"
+    Place.Recordings -> "Recordings"
     Place.Trash -> "Trash"
     is Place.Folder -> place.path.substringAfterLast('/')
 }
@@ -276,8 +294,12 @@ fun share(context: android.content.Context, store: Attachments, notes: List<Note
 }
 
 @Composable
-private fun NoteRow(store: Attachments, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
+private fun NoteRow(model: NotesModel, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val store = model.store
+    val sounds = remember(note.files) { note.files.filter { it.kind == FileKind.AUDIO } }
+    val length by produceState(sounds.sumOf { store.knownLength(it) }, sounds) { value = sounds.sumOf { store.length(it) } }
+    val others = note.files.size - sounds.size
     val (heading, preview, checks) = remember(note) { Triple(note.heading, note.preview, checkCount(note.body)) }
     val picture = note.files.firstOrNull { it.kind == FileKind.IMAGE || it.kind == FileKind.DRAWING || it.kind == FileKind.VIDEO }
     Row(
@@ -296,9 +318,17 @@ private fun NoteRow(store: Attachments, note: Note, selected: Boolean, showFolde
         val info = listOfNotNull(
             if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified),
             note.folder.takeIf { showFolder && it.isNotEmpty() }, checks.takeIf { it.second > 0 }?.let { "${it.first}/${it.second} done" },
-            note.files.size.takeIf { it > 0 }?.let { plural(it, "attachment") },
+            if (model.recorder.noteId == note.id) "recording" else null,
+            length.takeIf { it > 0 }?.let { clock(it.toLong()) }, others.takeIf { it > 0 }?.let { plural(it, "attachment") },
         ).joinToString(" · ")
         Text(info, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline)
+      }
+      sounds.firstOrNull()?.takeIf { !trash && model.selection.isEmpty() }?.let { a ->
+        val context = LocalContext.current
+        val playing = Sound.current == a.file && Sound.playing
+        IconButton({ if (!Sound.toggle(context, store.file(a))) model.message = Message("This recording can't be played") }) {
+            if (playing) Icon(painterResource(R.drawable.pause), "Pause $heading", tint = colors.primary) else Icon(Icons.Default.PlayArrow, "Play $heading", tint = colors.primary)
+        }
       }
       if (picture != null) {
         val image by preview(store, picture, 300)
@@ -331,6 +361,7 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
         LazyColumn(contentPadding = PaddingValues(12.dp)) {
             item { Text("NFD Notes", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge) }
             item { Entry("All notes", R.drawable.note, 0, all.count { it.trashed == null }, model.place == Place.All) { go(Place.All) } }
+            item { Entry("Recordings", R.drawable.mic, 0, all.count { n -> n.trashed == null && n.files.any { it.kind == FileKind.AUDIO } }, model.place == Place.Recordings) { go(Place.Recordings) } }
             items(model.notes.folders, key = { it }) { f ->
                 var menu by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {

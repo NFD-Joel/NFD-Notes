@@ -282,4 +282,100 @@ class NotesTest {
         assertFalse(s.isHit(130f, 0f, 10f))
         assertTrue(d.strokes[1].isHit(8f, 5f, 1f))
     }
+
+    // ---- Versteckte Zeichen
+
+    private fun key(e: Edit, add: String) = e.text.replaceRange(e.start, e.end, add).let { typed(e, Edit(it, e.start + add.length)) }
+    private fun del(e: Edit) = if (e.start < e.end) key(e, "") else if (e.start == 0) e else typed(e, Edit(e.text.removeRange(e.start - 1, e.start), e.start - 1))
+    private fun seen(e: Edit) = show(e.text, if (e.start == e.end) e.start else -1).visible
+
+    @Test fun marksAreHidden() {
+        val v = show("# Titel\nEin **fetter**, _kursiver_ und ~~alter~~ `code` [Link](https://a.b) ***beides***\n> Zitat\n2*3*4 snake_case_x")
+        assertEquals("Titel\nEin fetter, kursiver und alter code Link beides\n▎ Zitat\n2*3*4 snake_case_x", v.visible)
+        for (i in 0..v.visible.length) assertEquals(i, v.toVisible(v.toSource(i)))
+        assertEquals("# ", show("# ").visible)
+        // Am Anfang der Überschrift schreibt man hinter dem Zeichen weiter
+        assertEquals(2, show("# Titel").toSource(0))
+    }
+
+    @Test fun typingWithHiddenMarks() {
+        var t = e("a |")
+        t = toggleWrap(t, "**")
+        assertEquals("a ", seen(t))
+        for (c in "zwei Worte ") { t = key(t, c.toString()); assertFalse(seen(t), '*' in seen(t)) }
+        t = toggleWrap(t, "**")
+        assertEquals("a **zwei Worte** |", s(t))
+        // Löschen über das Ende hinweg nimmt sichtbare Zeichen, nie ein halbes Paar
+        t = del(del(t))
+        assertEquals("a **zwei Wort|**", s(t))
+        assertEquals("a |", s((1..9).fold(t) { x, _ -> del(x) }))
+        assertEquals("a|", s(del(e("a **|**"))))
+        assertEquals("|", s(del(e("**|**"))))
+        assertEquals("|Titel", s(del(e("# |Titel"))))
+        assertEquals("  |x", s(del(e("  - [ ] |x"))))
+        assertEquals("|x", s(del(e("|x"))))
+        assertEquals("**fett**\n|", s(key(e("**fett|**"), "\n")))
+        assertEquals("**fe**\n|**tt**", s(key(e("**fe|tt**"), "\n")))
+        assertEquals("\n# |Titel", s(key(e("# |Titel"), "\n")))
+        // Cursor weg: leeres Paar verschwindet, Leerzeichen wandern hinaus
+        assertEquals("|ab ", s(typed(e("ab **|**"), Edit("ab ****", 0))))
+        assertEquals("|a **b** ", s(typed(e("a **b |**"), Edit("a **b **", 0))))
+        // Auswahl umfasst immer das ganze Paar
+        assertEquals("a |**b**| c", s(typed(e("|a **b** c"), Edit("a **b** c", 2, 5))))
+        assertEquals("**w|or|t**", s(typed(e("|**wort**"), Edit("**wort**", 3, 5))))
+    }
+
+    @Test fun boldOnParts() {
+        assertEquals("**n** _|_**ett**", s(key(e("**n**_|_**ett**"), " ")))
+        assertEquals("e **zw** ~~|~~**ei** v", s(key(e("e **zw**~~|~~**ei** v"), " ")))
+        assertEquals("n **zw** ~~|~~**ei drei** vier", s(key(e("n **zw**~~|~~**ei drei** vier"), " ")))
+        assertEquals("**zw** ~~x|~~**ei**", s(key(e("**zw** ~~|~~**ei**"), "x")))
+        assertEquals("**ab** |cd| **ef**", s(toggleWrap(e("**ab |cd| ef**"), "**")))
+        assertEquals("**|a b c|**", s(toggleWrap(e("|a **b** c|"), "**")))
+        assertEquals("_x_|y|", s(toggleWrap(e("_x_**|y|**"), "**")))
+        assertEquals("_**|x|**_", s(toggleWrap(e("_|x|_"), "**")))
+        assertEquals("*x*", toggleWrap(e("***|x|***"), "**").text)
+    }
+
+    /** Zufällige Eingaben: Auf dem Bildschirm muss immer genau das passieren, was ohne Formatierung passieren würde. */
+    @Test fun randomEditing() {
+        val r = java.util.Random(7)
+        val starts = listOf("eins **zwei drei** vier", "**a** ~~b c~~ d\nneue **Zeile _hier_ und** da", "x _kursiv_ y\n\n**fett**", "wort", "**ab cd ef** **gh**")
+        var steps = 0
+        // Mehrere Formate mitten in einem Wort: dann darf ganz selten ein _ sichtbar werden, mehr nicht.
+        var loose = 0
+        val bad = ArrayList<String>()
+        repeat(20000) { round ->
+            var t = Edit(starts[r.nextInt(starts.size)], 0)
+            val log = StringBuilder(s(t))
+            for (i in 1..12) {
+                val v = seen(t)
+                val before = show(t.text, if (t.start == t.end) t.start else -1)
+                val a = before.toVisible(t.start); val b = before.toVisible(t.end)
+                val want: String
+                val op = r.nextInt(12)
+                when {
+                    op < 3 -> { // tippen auf eine Stelle, manchmal eine Auswahl
+                        val x = r.nextInt(v.length + 1); val y = if (r.nextInt(3) == 0) r.nextInt(v.length + 1) else x
+                        t = typed(t, Edit(t.text, before.toSource(minOf(x, y)), before.toSource(maxOf(x, y)).coerceAtLeast(before.toSource(minOf(x, y)))))
+                        want = v
+                        log.append("\n  cursor $x $y")
+                    }
+                    op < 6 -> { t = key(t, listOf("x", " ", "n")[op - 3]); want = v.replaceRange(a, b, listOf("x", " ", "n")[op - 3]); log.append("\n  '${"x n"[op - 3]}'") }
+                    op < 9 -> { t = del(t); want = if (a < b) v.removeRange(a, b) else if (a > 0) v.removeRange(a - 1, a) else v; log.append("\n  del") }
+                    op == 9 -> { t = key(t, "\n"); want = v.replaceRange(a, b, "\n"); log.append("\n  enter") }
+                    else -> { val m = listOf("**", "~~", "_")[r.nextInt(3)]; t = toggleWrap(t, m); want = v; log.append("\n  $m") }
+                }
+                log.append("  → ").append("${s(t)}".replace("\n", "⏎"))
+                steps++
+                if (want != seen(t)) {
+                    if (seen(t).replace("_", "") == want.replace("_", "")) loose++ else bad += "Runde $round\n$log\n  soll ${want.replace("\n", "⏎")}\n  ist  ${seen(t).replace("\n", "⏎")}"
+                    break
+                }
+            }
+        }
+        assertTrue("${bad.size} Fehler\n" + bad.sortedBy { it.length }.take(6).joinToString("\n"), bad.isEmpty())
+        assertTrue("$loose", loose <= 10)
+        assertTrue(steps > 200_000)
+    }
 }

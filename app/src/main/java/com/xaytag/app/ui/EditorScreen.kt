@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -76,17 +78,16 @@ import com.xaytag.app.R
 import com.xaytag.app.core.Edit
 import com.xaytag.app.core.LineKind
 import com.xaytag.app.core.Look
+import com.xaytag.app.core.MAX_STYLED
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.Shown
 import com.xaytag.app.core.checkboxAt
+import com.xaytag.app.core.cursorMatters
 import com.xaytag.app.core.indent
 import com.xaytag.app.core.show
 import com.xaytag.app.core.toggleCheckbox
 import com.xaytag.app.core.toggleLines
 import com.xaytag.app.core.toggleWrap
-
-/** Darüber wird nur noch einfacher Text gezeigt, sonst ruckelt das Schreiben. */
-private const val MAX_STYLED = 60_000
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,7 +99,9 @@ fun EditorScreen(model: NotesModel) {
     var newFolder by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf(false) }
     val steps = model.steps
-    val shown = remember(model.body.text) { if (model.body.text.length > MAX_STYLED) null else show(model.body.text) }
+    val text = model.body.text
+    val cursor = model.body.selection.let { if (it.collapsed && cursorMatters(text, it.start)) it.start else -1 }
+    val shown = remember(text, cursor) { if (text.length > MAX_STYLED) null else show(text, cursor) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -123,12 +126,20 @@ fun EditorScreen(model: NotesModel) {
                 },
             )
         },
-        bottomBar = { Toolbar(model, shown) { link = true } },
+        bottomBar = {
+            Column(Modifier.imePadding().navigationBarsPadding()) {
+                RecordBar(model)
+                Toolbar(model, shown) { link = true }
+            }
+        },
     ) { insets -> Fields(model, note, shown, Modifier.padding(insets)) }
 
     if (move) FolderDialog(model.notes.folders, { move = false }, { newFolder = true }) { model.move(setOf(note.id), it) }
     if (newFolder) NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = false }) { model.move(setOf(note.id), com.xaytag.app.core.cleanFolder(it)) }
-    if (link) NameDialog("Add link", "https://", "Add", onDismiss = { link = false }) { url ->
+    val here = shown?.spans?.firstOrNull { Look.LINK in it.looks && model.body.selection.min >= it.a && model.body.selection.max <= it.d }
+    if (link && here != null) NameDialog("Edit link", text.substring(here.c + 2, here.d - 1), "Save", onDismiss = { link = false }) { url ->
+        model.apply { Edit(it.text.replaceRange(here.c + 2, here.d - 1, url.replace(" ", "%20").replace(")", "%29")), here.c) }
+    } else if (link) NameDialog("Add link", "https://", "Add", onDismiss = { link = false }) { url ->
         model.apply { e ->
             val address = (if (Regex("^[a-z][a-z0-9+.-]*:").containsMatchIn(url)) url else "https://$url").replace(" ", "%20").replace(")", "%29")
             val text = e.text.substring(e.start, e.end).replace("\n", " ").ifBlank { address.removePrefix("https://").trimEnd('/') }
@@ -145,19 +156,27 @@ private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modif
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val body by rememberUpdatedState(model.body)
     LaunchedEffect(model.openId) { if (model.fresh) focus.requestFocus() }
-    val look = remember(shown, colors) {
+    val text = model.body.text
+    val seen by rememberUpdatedState(shown)
+    val look = remember(shown, text, colors) {
         VisualTransformation { raw ->
-            if (shown == null || shown.text.length != raw.length) TransformedText(raw, OffsetMapping.Identity)
-            else TransformedText(AnnotatedString(shown.text, shown.styles.map { AnnotatedString.Range(style(it.look, colors.primary, colors.outline), it.start, it.end) }), OffsetMapping.Identity)
+            if (shown == null || raw.text != text) TransformedText(raw, OffsetMapping.Identity)
+            else TransformedText(
+                AnnotatedString(shown.visible, shown.styles.map { AnnotatedString.Range(style(it.look, colors.primary, colors.outline), shown.toVisible(it.start), shown.toVisible(it.end)) }.filter { it.start < it.end }),
+                object : OffsetMapping {
+                    override fun originalToTransformed(offset: Int) = shown.toVisible(offset)
+                    override fun transformedToOriginal(offset: Int) = shown.toSource(offset)
+                },
+            )
         }
     }
     /** Kästchen unter dem Finger. */
     fun boxUnder(at: Offset): Int? {
         val l = layout ?: return null
-        val text = body.text
-        if (l.layoutInput.text.length != text.length) return null
-        val box = checkboxAt(text, l.getOffsetForPosition(at).coerceAtMost(text.length)) ?: return null
-        val mark = l.getBoundingBox((box - 3).coerceAtLeast(0))
+        val s = seen ?: return null
+        if (l.layoutInput.text.length != s.visible.length) return null
+        val box = checkboxAt(body.text, s.toSource(l.getOffsetForPosition(at))) ?: return null
+        val mark = l.getBoundingBox(s.toVisible((box - 3).coerceAtLeast(0)))
         return box.takeIf { at.x < mark.right + 28 && at.x > mark.left - 40 && at.y in mark.top - 12..mark.bottom + 12 }
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -235,9 +254,10 @@ private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
     val at = model.body.selection
     val url = shown?.links?.firstOrNull { at.min >= it.first && at.max <= it.second }?.third
         ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("mailto:") }
+    val on = remember(shown, at) { shown?.spans?.filter { at.min >= it.b && at.max <= it.c || !at.collapsed && at.min == it.a && at.max == it.d }?.flatMap { it.looks }.orEmpty() }
     var attach by remember { mutableStateOf(false) }
     Surface(tonalElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
             if (url != null) TextButton({
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { model.message = Message("No app can open this link") }
             }) { Text("Open link") }
@@ -249,9 +269,9 @@ private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
             IconButton({ model.apply { toggleLines(it, LineKind.BULLET) } }) { Icon(painterResource(R.drawable.bullets), "Bullet list") }
             Letter("1.", "Numbered list") { model.apply { toggleLines(it, LineKind.NUMBER) } }
             Letter("H", "Heading") { model.apply { toggleLines(it, LineKind.HEADING) } }
-            Letter("B", "Bold", SpanStyle(fontWeight = FontWeight.Black)) { model.apply { toggleWrap(it, "**") } }
-            Letter("I", "Italic", SpanStyle(fontStyle = FontStyle.Italic, fontFamily = FontFamily.Serif)) { model.apply { toggleWrap(it, "_") } }
-            Letter("S", "Strikethrough", SpanStyle(textDecoration = TextDecoration.LineThrough)) { model.apply { toggleWrap(it, "~~") } }
+            Letter("B", "Bold", SpanStyle(fontWeight = FontWeight.Black), Look.BOLD in on) { model.apply { toggleWrap(it, "**") } }
+            Letter("I", "Italic", SpanStyle(fontStyle = FontStyle.Italic, fontFamily = FontFamily.Serif), Look.ITALIC in on) { model.apply { toggleWrap(it, "_") } }
+            Letter("S", "Strikethrough", SpanStyle(textDecoration = TextDecoration.LineThrough), Look.STRIKE in on) { model.apply { toggleWrap(it, "~~") } }
             Letter("→", "Indent") { model.apply { indent(it, true) } }
             Letter("←", "Outdent") { model.apply { indent(it, false) } }
             Letter("❝", "Quote") { model.apply { toggleLines(it, LineKind.QUOTE) } }
@@ -261,6 +281,7 @@ private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
 }
 
 @Composable
-private fun Letter(text: String, label: String, style: SpanStyle = SpanStyle(), onClick: () -> Unit) = TextButton(
-    onClick, Modifier.semantics { contentDescription = label },
-) { Text(AnnotatedString(text, style), fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+private fun Letter(text: String, label: String, style: SpanStyle = SpanStyle(), on: Boolean = false, onClick: () -> Unit) = TextButton(
+    onClick, Modifier.semantics { contentDescription = label; if (on) selected = true },
+    colors = ButtonDefaults.textButtonColors(if (on) MaterialTheme.colorScheme.primary else Color.Transparent),
+) { Text(AnnotatedString(text, style), fontSize = 18.sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant) }

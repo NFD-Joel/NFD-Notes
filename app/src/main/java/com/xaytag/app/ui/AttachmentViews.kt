@@ -1,10 +1,7 @@
 package com.xaytag.app.ui
 
-import android.Manifest
 import android.app.Activity
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,7 +36,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,7 +53,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -82,21 +77,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.xaytag.app.R
 import com.xaytag.app.core.Attachment
 import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.Note
 import com.xaytag.app.data.Attachments
-import com.xaytag.app.data.Recorder
 import com.xaytag.app.data.Sound
-import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
-fun clock(ms: Long): String = (ms.coerceAtLeast(0) / 1000).let { "%d:%02d".format(it / 60, it % 60) }
+fun clock(ms: Long): String = (ms.coerceAtLeast(0) / 1000).let { if (it < 3600) "%d:%02d".format(it / 60, it % 60) else "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }
 
 @Composable
 fun preview(store: Attachments, a: Attachment, size: Int): State<Bitmap?> = produceState(store.cached(a, size), a, size) { value = store.picture(a, size) }
@@ -105,13 +94,10 @@ fun preview(store: Attachments, a: Attachment, size: Int): State<Bitmap?> = prod
 @Composable
 fun AttachMenu(model: NotesModel, open: Boolean, close: () -> Unit) {
     val context = LocalContext.current
-    var record by remember { mutableStateOf(false) }
+    val record = rememberRecord(model, false)
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { model.attach(it) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.attach(it) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { model.photoTaken(it) }
-    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) record = true else model.message = Message("Allow the microphone to record voice notes")
-    }
     fun start(work: () -> Unit) {
         close()
         runCatching(work).onFailure { model.message = Message("No app available for this") }
@@ -120,72 +106,18 @@ fun AttachMenu(model: NotesModel, open: Boolean, close: () -> Unit) {
         DropdownMenuItem({ Text("Photo or video") }, { start { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } })
         DropdownMenuItem({ Text("Take photo") }, { start { camera.launch(model.newPhoto()) } })
         DropdownMenuItem({ Text("File") }, { start { files.launch(arrayOf("*/*")) } })
-        DropdownMenuItem({ Text("Voice note") }, {
-            start { if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) record = true else mic.launch(Manifest.permission.RECORD_AUDIO) }
-        })
+        DropdownMenuItem({ Text("Recording") }, { start(record) })
         DropdownMenuItem({ Text("Drawing") }, { start { model.draw(null) } })
     }
-    if (record) RecordDialog(model) { record = false }
-}
-
-@Composable
-private fun RecordDialog(model: NotesModel, close: () -> Unit) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val recorder = remember { Recorder(context) }
-    var time by remember { mutableLongStateOf(0L) }
-    var level by remember { mutableFloatStateOf(0f) }
-    var ended by remember { mutableStateOf(false) }
-    fun finish(keep: Boolean) {
-        if (ended) return
-        ended = true
-        val file = recorder.stop()
-        if (keep) model.recorded(file) else file?.delete()
-        close()
-    }
-    DisposableEffect(Unit) {
-        Sound.stop()
-        view.keepScreenOn = true
-        runCatching { recorder.start() }.onFailure {
-            ended = true
-            model.message = Message("The microphone can't be used right now")
-            close()
-        }
-        onDispose {
-            view.keepScreenOn = false
-            finish(true)
-        }
-    }
-    // Im Hintergrund bekommt die App keinen Ton mehr, deshalb lieber gleich speichern.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { finish(true) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            time = System.currentTimeMillis() - recorder.since
-            level = maxOf(recorder.level, level * 0.7f)
-            delay(80)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text("Recording") },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(clock(time), Modifier.fillMaxWidth().padding(bottom = 16.dp), style = MaterialTheme.typography.displaySmall)
-                LinearProgressIndicator({ level.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = { TextButton({ finish(true) }) { Text("Save") } },
-        dismissButton = { TextButton({ finish(false) }) { Text("Discard") } },
-    )
 }
 
 /** Anhänge unter dem Text: Bilder als Kacheln, alles andere als Zeile. */
 @Composable
 fun AttachmentList(model: NotesModel, note: Note) {
-    if (note.files.isEmpty() && model.adding == 0) return
+    if (note.files.isEmpty() && model.adding == 0 && model.recorder.saving == 0) return
     val pictures = note.files.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO || it.kind == FileKind.DRAWING }
     Column(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(8.dp)) {
-        if (model.adding > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (model.adding > 0 || model.recorder.saving > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
         pictures.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { a -> Tile(model, note, a, pictures, Modifier.weight(1f)) }
@@ -260,11 +192,7 @@ private fun AudioRow(model: NotesModel, note: Note, a: Attachment) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val mine = Sound.current == a.file
-    val length by produceState(0, a) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { MediaMetadataRetriever().use { it.setDataSource(model.store.file(a).path); it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toInt() } }.getOrNull() ?: 0
-        }
-    }
+    val length by produceState(model.store.knownLength(a), a) { value = model.store.length(a) }
     var at by remember { mutableIntStateOf(0) }
     LaunchedEffect(mine) {
         at = 0
@@ -286,7 +214,15 @@ private fun AudioRow(model: NotesModel, note: Note, a: Attachment) {
         Column(Modifier.weight(1f)) {
             Text(a.name.substringBeforeLast('.'), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (mine && length > 0) Slider((at.toFloat() / length).coerceIn(0f, 1f), { Sound.seek((it * length).toInt()); at = (it * length).toInt() })
-            Text(if (mine) "${clock(at.toLong())} / ${clock(length.toLong())}" else clock(length.toLong()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (mine) "${clock(at.toLong())} / ${clock(length.toLong())}" else clock(length.toLong()), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (mine) {
+                    fun jump(ms: Int) = (Sound.position + ms).coerceIn(0, length).let { Sound.seek(it); at = it }
+                    TextButton({ jump(-10_000) }) { Text("−10 s") }
+                    TextButton({ jump(10_000) }) { Text("+10 s") }
+                    TextButton(Sound::nextSpeed) { Text("${Sound.speed.toString().removeSuffix(".0")}×") }
+                }
+            }
         }
         Box { ItemMenu(model, note, a, menu) { menu = false } }
     }

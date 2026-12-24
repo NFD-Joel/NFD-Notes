@@ -1,11 +1,12 @@
 # NFD Notes
 
-Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet und ohne Google-Dienste. Das Mikrofon wird nur für Sprachnotizen gebraucht.
+Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet und ohne Google-Dienste. Das Mikrofon wird nur für Aufnahmen gebraucht.
 
-**Stand:** 0.2, frühe Testversion. Richte gleich die Sicherung ein.
+**Stand:** 0.3, frühe Testversion. Richte gleich die Sicherung ein.
 
 - Text mit Formatierung beim Schreiben, Checklisten, Links
-- Fotos, Videos, Dateien, Sprachnotizen und Zeichnungen als Anhang
+- Sprachrekorder: Aufnahmen sind Notizen mit Ordnern, Suche und Text dazu, auch bei ausgeschaltetem Bildschirm
+- Fotos, Videos, Dateien und Zeichnungen als Anhang
 - Ordner mit Unterordnern, Anpinnen, Suche, Papierkorb
 - Mehrere Notizen auswählen: halten und ziehen
 - Automatische Sicherung als lesbare Markdown-Dateien in einen Ordner deiner Wahl
@@ -28,7 +29,7 @@ Auf einem neuen Handy unter Settings > Import a folder den Sicherungsordner wäh
 
 ## Geplant
 
-0.3 Erinnerungen und gesperrte Notizen. 0.4 Abgleich mit eigenem Server (Docker).
+0.4 Erinnerungen und gesperrte Notizen. 0.5 Abgleich mit eigenem Server (Docker).
 
 ## Wo was steht
 

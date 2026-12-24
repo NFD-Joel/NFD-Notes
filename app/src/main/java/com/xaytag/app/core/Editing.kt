@@ -5,51 +5,11 @@ data class Edit(val text: String, val start: Int, val end: Int = start)
 
 enum class LineKind { BULLET, CHECK, NUMBER, HEADING, QUOTE }
 
-private val MARKER = Regex("^(\\s*)([-*+] \\[[ xX]] |[-*+] |\\d{1,9}[.)] |#{1,6} |> )?")
+internal val MARKER = Regex("^(\\s*)([-*+] \\[[ xX]] |[-*+] |\\d{1,9}[.)] |#{1,6} |> )?")
 private val CHECK = Regex("^(\\s*[-*+] )\\[([ xX])] ")
 
 private fun lineStart(text: String, at: Int) = text.lastIndexOf('\n', at - 1) + 1
 private fun lineEnd(text: String, at: Int) = text.indexOf('\n', at).let { if (it < 0) text.length else it }
-
-/** Setzt oder entfernt Zeichen wie ** um die Auswahl. Bei mehreren Zeilen um jede einzeln. */
-fun toggleWrap(e: Edit, mark: String): Edit {
-    val n = mark.length
-    if (e.start == e.end) {
-        // Direkt zwischen zwei Zeichen: wieder entfernen.
-        if (e.start >= n && e.text.startsWith(mark, e.start - n) && e.text.startsWith(mark, e.start)) {
-            return Edit(e.text.removeRange(e.start - n, e.start + n), e.start - n)
-        }
-        return Edit(e.text.substring(0, e.start) + mark + mark + e.text.substring(e.start), e.start + n)
-    }
-    var a = e.start
-    var b = e.end
-    while (a < b && e.text[a].isWhitespace()) a++
-    while (b > a && e.text[b - 1].isWhitespace()) b--
-    if (a == b) return e
-    val inner = e.text.substring(a, b)
-    if ('\n' !in inner) {
-        if (a >= n && e.text.startsWith(mark, a - n) && e.text.startsWith(mark, b)) {
-            return Edit(e.text.substring(0, a - n) + inner + e.text.substring(b + n), a - n, b - n)
-        }
-        if (inner.length > 2 * n && inner.startsWith(mark) && inner.endsWith(mark)) {
-            return Edit(e.text.replaceRange(a, b, inner.substring(n, inner.length - n)), a, b - 2 * n)
-        }
-        return Edit(e.text.replaceRange(a, b, mark + inner + mark), a + n, b + n)
-    }
-    val lines = inner.split('\n')
-    fun core(line: String) = MARKER.find(line)!!.value.length.let { it to line.substring(it).trimEnd() }
-    val all = lines.filter { core(it).second.isNotEmpty() }.all { l -> core(l).second.let { it.length > 2 * n && it.startsWith(mark) && it.endsWith(mark) } }
-    val out = lines.joinToString("\n") { line ->
-        val (skip, text) = core(line)
-        when {
-            text.isEmpty() -> line
-            all -> line.substring(0, skip) + text.substring(n, text.length - n)
-            text.length > 2 * n && text.startsWith(mark) && text.endsWith(mark) -> line
-            else -> line.substring(0, skip) + mark + text + mark
-        }
-    }
-    return Edit(e.text.replaceRange(a, b, out), a, a + out.length)
-}
 
 /** Macht aus den gewählten Zeilen Listenpunkte, Kästchen und so weiter. Nochmal drücken nimmt es zurück. */
 fun toggleLines(e: Edit, kind: LineKind): Edit {
@@ -153,7 +113,7 @@ fun plainLine(line: String): String {
     val rest = line.substring(m.value.length)
     if (rest.isBlank()) return ""
     if (Regex("^([-*_])(\\s*\\1){2,}\\s*$").matches(line.trim())) return ""
-    return box + rest.replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1").replace(Regex("\\*\\*|~~|`"), "").replace(Regex("(?<!\\w)_|_(?!\\w)"), "").trim()
+    return box + rest.replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1").replace(Regex("\\*\\*|~~|`"), "").replace(Regex("(?<!\\w)_|_(?!\\w)"), "").replace(Regex("(?<![\\w*])\\*([^\\s*][^*]*)\\*(?![\\w*])"), "$1").trim()
 }
 
 // ---- Aussehen beim Schreiben
@@ -161,51 +121,98 @@ fun plainLine(line: String): String {
 enum class Look { H1, H2, H3, BOLD, ITALIC, STRIKE, CODE, LINK, MARK, DONE, QUOTE }
 data class Styled(val start: Int, val end: Int, val look: Look)
 
-/** Gleich langer Text, in dem Striche als Punkte und [ ] als Kästchen erscheinen. */
-data class Shown(val text: String, val styles: List<Styled>, val links: List<Triple<Int, Int, String>>)
+/**
+ * [text] ist gleich lang wie das Original, mit Punkten statt Strichen und Kästchen statt [ ].
+ * [hidden]: Bereiche, die nicht angezeigt werden, darunter [heads], die Zeichen vor Überschriften.
+ * [fences]: Zeilen in Codeblöcken.
+ */
+class Shown(
+    val text: String, val styles: List<Styled>, val links: List<Triple<Int, Int, String>>,
+    val spans: List<Span>, val hidden: List<Pair<Int, Int>>, val heads: List<Pair<Int, Int>>, val fences: List<Pair<Int, Int>>,
+) {
+    private val forward = IntArray(text.length + 1)
+    private val back: IntArray
+
+    /** Was wirklich auf dem Bildschirm steht. */
+    val visible: String
+
+    init {
+        val out = StringBuilder()
+        val source = ArrayList<Int>()
+        var next = 0
+        for (i in 0..text.length) {
+            while (next < hidden.size && hidden[next].second <= i) next++
+            forward[i] = out.length
+            if (source.size == out.length) source += i
+            if (i < text.length && (next >= hidden.size || i < hidden[next].first)) out.append(text[i])
+        }
+        visible = out.toString()
+        back = source.toIntArray()
+        heads.forEach { (a, b) -> back[forward[a]] = b }
+    }
+
+    fun toVisible(i: Int) = forward[i.coerceIn(0, text.length)]
+
+    /** Am Ende eines fetten Wortes geht es fett weiter, davor nicht. */
+    fun toSource(i: Int) = back[i.coerceIn(0, visible.length)]
+}
 
 private val INLINE = Regex(
     "`([^`\\n]+)`" +
         "|\\[([^]\\n]+)]\\((\\S+?)\\)" +
+        "|\\*\\*\\*(?=[^\\s*])([^*\\n]+?)(?<=\\S)\\*\\*\\*(?!\\*)" +
         "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*" +
         "|~~(?=\\S)(.+?)(?<=\\S)~~" +
         "|(?<![\\w_])_(?=[^\\s_])(.+?)(?<=[^\\s_])_(?![\\w_])" +
+        // Direkt hinter einem Wort, während man davor noch schreibt.
+        "|(?<=[^\\W_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\w_])" +
         "|(?<![\\w*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\w*])" +
         "|(https?://[^\\s<>)]+)",
 )
 
-fun show(text: String): Shown {
+/** [cursor]: Dort darf ein leeres Paar stehen oder ein Leerzeichen vor dem Ende, solange man schreibt. */
+fun show(text: String, cursor: Int = -1): Shown {
     val out = StringBuilder(text)
+    val probe = StringBuilder(text)
     val styles = ArrayList<Styled>()
     val links = ArrayList<Triple<Int, Int, String>>()
+    val spans = ArrayList<Span>()
+    val heads = ArrayList<Pair<Int, Int>>()
+    val fences = ArrayList<Pair<Int, Int>>()
+    val pairs = if (cursorMatters(text, cursor)) emptyPairs(text, cursor) else emptyList()
+    if (pairs.isNotEmpty()) {
+        val n = pairs.sumOf { it.length }
+        for (i in cursor - n until cursor + n) probe.setCharAt(i, '<')
+    } else if (cursorMatters(text, cursor)) {
+        var i = cursor - 1
+        while (i >= 0 && (text[i] == ' ' || text[i] == '\t')) probe.setCharAt(i--, '<')
+    }
     fun inline(from: Int, to: Int) {
         if (from >= to) return
-        for (m in INLINE.findAll(text.substring(from, to))) {
+        for (m in INLINE.findAll(probe.substring(from, to))) {
             val a = from + m.range.first
             val b = from + m.range.last + 1
             val g = m.groups
-            fun mark(n: Int, look: Look, deeper: Boolean) {
-                styles += Styled(a, a + n, Look.MARK)
-                styles += Styled(b - n, b, Look.MARK)
-                styles += Styled(a + n, b - n, look)
+            fun mark(n: Int, deeper: Boolean, vararg looks: Look) {
+                looks.forEach { styles += Styled(a + n, b - n, it) }
+                spans += Span(a, a + n, b - n, b, looks.toSet())
                 if (deeper) inline(a + n, b - n)
             }
             when {
-                g[1] != null -> mark(1, Look.CODE, false)
+                g[1] != null -> mark(1, false, Look.CODE)
                 g[2] != null -> {
                     val mid = a + 1 + g[2]!!.value.length
-                    styles += Styled(a, a + 1, Look.MARK)
                     styles += Styled(a + 1, mid, Look.LINK)
-                    styles += Styled(mid, b, Look.MARK)
+                    spans += Span(a, a + 1, mid, b, setOf(Look.LINK))
                     links += Triple(a, b, g[3]!!.value)
                 }
-                g[4] != null -> mark(2, Look.BOLD, true)
-                g[5] != null -> mark(2, Look.STRIKE, true)
-                g[6] != null -> mark(1, Look.ITALIC, true)
-                g[7] != null -> mark(1, Look.ITALIC, true)
-                g[8] != null -> {
+                g[4] != null -> mark(3, false, Look.BOLD, Look.ITALIC)
+                g[5] != null -> mark(2, true, Look.BOLD)
+                g[6] != null -> mark(2, true, Look.STRIKE)
+                g[7] != null || g[8] != null || g[9] != null -> mark(1, true, Look.ITALIC)
+                g[10] != null -> {
                     styles += Styled(a, b, Look.LINK)
-                    links += Triple(a, b, g[8]!!.value)
+                    links += Triple(a, b, g[10]!!.value)
                 }
             }
         }
@@ -216,6 +223,7 @@ fun show(text: String): Shown {
         val end = at + line.length
         val fence = line.trimStart().startsWith("```")
         if (fence || code) {
+            fences += at to end
             if (line.isNotEmpty()) styles += Styled(at, end, if (fence) Look.MARK else Look.CODE)
             if (fence) code = !code
         } else {
@@ -233,11 +241,13 @@ fun show(text: String): Shown {
                 mark.isNotEmpty() && mark[0] in "-*+" -> out.replace(p, p + 1, "•")
                 mark.isNotEmpty() && mark[0].isDigit() -> styles += Styled(p, rest, Look.MARK)
                 mark == "> " -> {
+                    out.replace(p, p + 1, "▎")
                     styles += Styled(p, rest, Look.MARK)
                     styles += Styled(rest, end, Look.QUOTE)
                 }
                 mark.startsWith("#") -> {
-                    styles += Styled(p, rest, Look.MARK)
+                    // Solange noch nichts dahinter steht, bleibt das Zeichen zu sehen, sonst wirkt der Knopf wie kaputt.
+                    if (rest < end) heads += p to rest else styles += Styled(p, rest, Look.MARK)
                     styles += Styled(p, end, when (mark.length) { 2 -> Look.H1; 3 -> Look.H2; else -> Look.H3 })
                 }
             }
@@ -245,7 +255,14 @@ fun show(text: String): Shown {
         }
         at = end + 1
     }
-    return Shown(out.toString(), styles.filter { it.start < it.end }, links)
+    var inner = 0
+    for (pair in pairs) {
+        val n = inner + pair.length
+        spans += Span(cursor - n, cursor - inner, cursor + inner, cursor + n, setOf(when (pair) { "**" -> Look.BOLD; "~~" -> Look.STRIKE; else -> Look.ITALIC }))
+        inner = n
+    }
+    val hidden = (heads + spans.flatMap { listOf(it.a to it.b, it.c to it.d) }).sortedBy { it.first }
+    return Shown(out.toString(), styles.filter { it.start < it.end }, links, spans, hidden, heads, fences)
 }
 
 /** Rückgängig und Wiederholen. Schnelles Tippen zählt als ein Schritt. */
