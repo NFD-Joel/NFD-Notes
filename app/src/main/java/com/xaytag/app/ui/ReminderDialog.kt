@@ -8,33 +8,13 @@ import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -119,39 +101,54 @@ fun ReminderDialog(note: Note, onDismiss: () -> Unit, onSave: (Long?, String) ->
     var menu by remember { mutableStateOf(false) }
     val time = at.atZone(zone).toInstant().toEpochMilli()
     val past = time <= System.currentTimeMillis()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Reminder") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                    val now = LocalDateTime.now(zone)
-                    AssistChip({ at = now.plusHours(1).withSecond(0).withNano(0) }, { Text("In 1 hour") })
-                    if (now.hour < 18) AssistChip({ at = now.toLocalDate().atTime(19, 0) }, { Text("This evening") })
-                    AssistChip({ at = now.toLocalDate().plusDays(1).atTime(8, 0) }, { Text("Tomorrow morning") })
-                    AssistChip({ at = now.toLocalDate().plusWeeks(1).atTime(8, 0) }, { Text("In a week") })
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ pickDate = true }, Modifier.weight(1.4f)) {
-                        Text(DateUtils.formatDateTime(context, time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL or DateUtils.FORMAT_SHOW_YEAR), maxLines = 1)
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(true), containerColor = colors.surfaceContainerLow, dragHandle = null, shape = RoundedCornerShape(28.dp, 28.dp, 0.dp, 0.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp, 24.dp, 20.dp, 12.dp).navigationBarsPadding(), Arrangement.spacedBy(10.dp)) {
+            Text("Reminder", Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.titleLarge)
+            val now = remember { LocalDateTime.now(zone) }
+            val evening = if (now.hour < 18) now.toLocalDate().atTime(19, 0) else now.toLocalDate().plusDays(1).atTime(19, 0)
+            val quick = listOf(
+                "In 1 hour" to now.plusHours(1).withSecond(0).withNano(0), (if (now.hour < 18) "This evening" else "Tomorrow evening") to evening,
+                "Tomorrow morning" to now.toLocalDate().plusDays(1).atTime(8, 0), "In a week" to now.toLocalDate().plusWeeks(1).atTime(8, 0),
+            )
+            quick.chunked(2).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { (name, t) ->
+                        val on = t == at
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(if (on) colors.primaryContainer else colors.surfaceContainerHighest).clickable { at = t }.padding(14.dp, 12.dp),
+                        ) {
+                            Text(name, color = if (on) colors.onPrimaryContainer else colors.onSurface, style = MaterialTheme.typography.labelLarge)
+                            Text(DateFormat.getTimeFormat(context).format(java.util.Date(t.atZone(zone).toInstant().toEpochMilli())), color = if (on) colors.onPrimaryContainer else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
-                    OutlinedButton({ pickTime = true }, Modifier.weight(1f)) { Text(DateFormat.getTimeFormat(context).format(java.util.Date(time)), maxLines = 1) }
                 }
-                Box(Modifier.padding(top = 4.dp)) {
-                    TextButton({ menu = true }) { Text(REPEATS.first { it.first == kind }.second) }
+            }
+            Column(Modifier.padding(top = 6.dp).clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainerHigh)) {
+                @Composable fun line(name: String, value: String, work: () -> Unit) = Row(Modifier.fillMaxWidth().clickable(onClick = work).padding(16.dp, 16.dp), Arrangement.SpaceBetween) {
+                    Text(name)
+                    Text(value, color = colors.primary, fontWeight = FontWeight.SemiBold)
+                }
+                line("Date", DateUtils.formatDateTime(context, time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL or DateUtils.FORMAT_SHOW_YEAR)) { pickDate = true }
+                HorizontalDivider(color = colors.outlineVariant)
+                line("Time", DateFormat.getTimeFormat(context).format(java.util.Date(time))) { pickTime = true }
+                HorizontalDivider(color = colors.outlineVariant)
+                Box {
+                    line("Repeat", REPEATS.first { it.first == kind }.second) { menu = true }
                     DropdownMenu(menu, { menu = false }) { REPEATS.forEach { (k, name) -> DropdownMenuItem({ Text(name) }, { menu = false; kind = k }) } }
                 }
-                if (past) Text("This time is in the past.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = { TextButton({ onDismiss(); onSave(time, repeatFor(kind, time, zone)) }, enabled = !past) { Text("Set") } },
-        dismissButton = {
-            Row {
+            if (past) Text("This time is in the past.", color = colors.error, style = MaterialTheme.typography.bodySmall)
+            Button(
+                { onDismiss(); onSave(time, repeatFor(kind, time, zone)) }, Modifier.fillMaxWidth().padding(top = 6.dp).height(56.dp), enabled = !past, shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(colors.primaryContainer, colors.onPrimaryContainer),
+            ) { Text("Set") }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
                 if (note.remind != null) TextButton({ onDismiss(); onSave(null, "") }) { Text("Remove") }
                 TextButton(onDismiss) { Text("Cancel") }
             }
-        },
-    )
+        }
+    }
     if (pickDate) {
         val state = rememberDatePickerState(at.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
         DatePickerDialog(

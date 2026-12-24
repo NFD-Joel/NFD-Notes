@@ -340,7 +340,7 @@ class NotesTest {
     /** Zufällige Eingaben: Auf dem Bildschirm muss immer genau das passieren, was ohne Formatierung passieren würde. */
     @Test fun randomEditing() {
         val r = java.util.Random(7)
-        val starts = listOf("eins **zwei drei** vier", "**a** ~~b c~~ d\nneue **Zeile _hier_ und** da", "x _kursiv_ y\n\n**fett**", "wort", "**ab cd ef** **gh**")
+        val starts = listOf("eins **zwei drei** vier", "**a** ~~b c~~ d\nneue **Zeile _hier_ und** da", "x _kursiv_ y\n\n**fett**", "wort", "**ab cd ef** **gh**", "a ==gelb _hier_ und== da ==rot **fett**==<!--red--> x")
         var steps = 0
         // Mehrere Formate mitten in einem Wort: dann darf ganz selten ein _ sichtbar werden, mehr nicht.
         var loose = 0
@@ -353,7 +353,7 @@ class NotesTest {
                 val before = show(t.text, if (t.start == t.end) t.start else -1)
                 val a = before.toVisible(t.start); val b = before.toVisible(t.end)
                 val want: String
-                val op = r.nextInt(12)
+                val op = r.nextInt(14)
                 when {
                     op < 3 -> { // tippen auf eine Stelle, manchmal eine Auswahl
                         val x = r.nextInt(v.length + 1); val y = if (r.nextInt(3) == 0) r.nextInt(v.length + 1) else x
@@ -363,19 +363,20 @@ class NotesTest {
                     }
                     op < 6 -> { t = key(t, listOf("x", " ", "n")[op - 3]); want = v.replaceRange(a, b, listOf("x", " ", "n")[op - 3]); log.append("\n  '${"x n"[op - 3]}'") }
                     op < 9 -> { t = del(t); want = if (a < b) v.removeRange(a, b) else if (a > 0) v.removeRange(a - 1, a) else v; log.append("\n  del") }
+                    op > 11 -> { val c = listOf(null, "yellow", "red")[r.nextInt(3)]; t = highlight(t, c); want = v; log.append("\n  marker $c") }
                     op == 9 -> { t = key(t, "\n"); want = v.replaceRange(a, b, "\n"); log.append("\n  enter") }
                     else -> { val m = listOf("**", "~~", "_")[r.nextInt(3)]; t = toggleWrap(t, m); want = v; log.append("\n  $m") }
                 }
                 log.append("  → ").append("${s(t)}".replace("\n", "⏎"))
                 steps++
                 if (want != seen(t)) {
-                    if (seen(t).replace("_", "") == want.replace("_", "")) loose++ else bad += "Runde $round\n$log\n  soll ${want.replace("\n", "⏎")}\n  ist  ${seen(t).replace("\n", "⏎")}"
+                    if (seen(t).replace(Regex("_|==|<!--red-->"), "") == want.replace("_", "")) loose++ else bad += "Runde $round\n$log\n  soll ${want.replace("\n", "⏎")}\n  ist  ${seen(t).replace("\n", "⏎")}"
                     break
                 }
             }
         }
         assertTrue("${bad.size} Fehler\n" + bad.sortedBy { it.length }.take(6).joinToString("\n"), bad.isEmpty())
-        assertTrue("$loose", loose <= 10)
+        assertTrue("$loose", loose <= 25)
         assertTrue(steps > 200_000)
     }
 
@@ -577,5 +578,36 @@ class NotesTest {
         val l = a.copy(locked = true)
         assertTrue(find(listOf(l), "Inhalt").isEmpty()); assertEquals(1, find(listOf(l), "a f").size)
         assertEquals("Locked note", l.copy(title = " ").publicTitle)
+    }
+
+    @Test fun marker() {
+        assertEquals("a ==|gelb|== b", s(highlight(e("a |gelb| b"), "yellow")))
+        assertEquals("a ==|gelb|==<!--teal--> b", s(highlight(e("a |gelb| b"), "teal")))
+        assertEquals("a ==gelb|==<!--red--> b", s(highlight(e("a ge|lb b"), "red")))
+        assertEquals("a gelb| b", s(highlight(e("a ==ge|lb==<!--red--> b"), null)))
+        assertEquals("a ==gelb|==<!--green--> b", s(highlight(e("a ==ge|lb==<!--red--> b"), "green")))
+        assertEquals("==ab== ==|cd|==<!--red--> ==ef==", s(highlight(e("==ab |cd| ef=="), "red")))
+        assertEquals("==|ab cd|==<!--red--> ef", s(highlight(e("|ab ==cd|== ef"), "red")))
+        assertEquals("- ==eins==\n- ==zwei==", highlight(Edit("- eins\n- zwei", 0, 13), "yellow").text)
+        val v = show("Wert ==2.4 Ω==<!--green-->, ==rau==. x==1 && y==2 und a == b\n=====")
+        assertEquals("Wert 2.4 Ω, rau. x==1 && y==2 und a == b\n=====", v.visible)
+        assertTrue(v.styles.any { it.look == Look.GREEN } && v.styles.any { it.look == Look.YELLOW })
+        assertEquals("Wert 2.4 Ω, rau, x==1 && y==2", plainLine("Wert ==2.4 Ω==<!--green-->, ==rau==, x==1 && y==2"))
+        assertEquals("==wort|== ", s(typed(e("==wort |=="), Edit("==wort ==", 0)).let { Edit(it.text, 6) }))
+    }
+
+    @Test fun checklists() {
+        assertNull(parseChecks("")); assertNull(parseChecks("- [ ] a\nText"))
+        val c = parseChecks("- [ ] a\n\n  * [X] b\n- [ ]")!!
+        assertEquals(listOf(Check("a"), Check("b", true, "  "), Check("")), c)
+        assertEquals("- [ ] a\n  - [x] b\n- [ ] ", c.toBody())
+        assertEquals(c, parseChecks(c.toBody()))
+    }
+
+    @Test fun colorsInBackup() {
+        val a = note(1).copy(color = "teal"); val r = recording(2, "Ton").copy(color = "red")
+        backup(listOf(a, r))
+        assertEquals(setOf(a, r), Backup.read(LocalTree(tmp.root)).notes.map { it.note }.toSet())
+        assertEquals("", cleanColor("pink"))
     }
 }

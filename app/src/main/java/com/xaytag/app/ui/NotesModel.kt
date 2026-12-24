@@ -18,6 +18,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.xaytag.app.App
 import com.xaytag.app.core.Attachment
+import com.xaytag.app.core.Check
 import com.xaytag.app.core.Drawing
 import com.xaytag.app.core.Edit
 import com.xaytag.app.core.History
@@ -27,6 +28,8 @@ import com.xaytag.app.core.Stroke
 import com.xaytag.app.core.continueList
 import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
+import com.xaytag.app.core.parseChecks
+import com.xaytag.app.core.toBody
 import com.xaytag.app.core.typed
 import com.xaytag.app.data.Sound
 import com.xaytag.app.data.Unlock
@@ -43,6 +46,7 @@ import kotlinx.coroutines.withContext
 
 sealed interface Place {
     data object All : Place
+    data object Checklists : Place
     data object Recordings : Place
     data object Reminders : Place
     data class Folder(val path: String) : Place
@@ -87,6 +91,7 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         val p = place
         val base = when {
             p == Place.Trash -> all.filter { it.trashed != null }
+            p == Place.Checklists && !searching -> all.filter { n -> n.trashed == null && !n.recording && !n.locked && parseChecks(n.body) != null }
             p == Place.Recordings && !searching -> all.filter { n -> n.trashed == null && n.recording }
             p == Place.Reminders && !searching -> all.filter { it.trashed == null && it.remind != null }
             // Die Suche geht immer über alle Notizen.
@@ -284,6 +289,11 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         message = Message("$what deleted")
     }
 
+    fun paint(ids: Set<String>, color: String) {
+        selection = emptySet()
+        notes.change(ids) { it.copy(color = color) }
+    }
+
     fun pin(ids: Set<String>) {
         val on = ids.any { notes[it]?.pinned == false }
         selection = emptySet()
@@ -358,6 +368,8 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         title = note.title
         body = TextFieldValue(note.body, TextRange(if (new) note.body.length else 0))
         history = History()
+        asList = parseChecks(note.body) != null
+        readChecks()
         screen = Screen.EDITOR
     }
 
@@ -481,10 +493,100 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         saveSoon()
     }
 
+    // ---- Checkliste
+
+    /** Steht erst beim Öffnen fest, damit die Ansicht nicht mitten im Schreiben umspringt. */
+    var asList by mutableStateOf(false)
+        private set
+    var checks by mutableStateOf<List<CheckRow>>(emptyList())
+        private set
+    var focusCheck by mutableStateOf<Int?>(null)
+    private var nextCheck = 0
+    private fun row(c: Check) = CheckRow(nextCheck++, c)
+
+    private fun readChecks() {
+        val old = checks
+        checks = if (!asList) emptyList() else parseChecks(body.text).orEmpty().mapIndexed { i, c -> old.getOrNull(i)?.copy(check = c) ?: row(c) }
+    }
+
+    fun showAsList(on: Boolean) {
+        asList = on
+        checks = emptyList()
+        readChecks()
+    }
+
+    fun startChecks() {
+        asList = true
+        checks = emptyList()
+        setChecks(listOf(row(Check(""))), true)
+        focusCheck = checks[0].id
+    }
+
+    private fun setChecks(new: List<CheckRow>, own: Boolean) {
+        history.changed(body.edit(), own)
+        checks = new
+        body = TextFieldValue(new.map { it.check }.toBody())
+        steps++
+        saveSoon()
+    }
+
+    fun typedIn(old: TextFieldValue, new: TextFieldValue): TextFieldValue = typed(old.edit(), new.edit()).let { if (it == new.edit()) new else it.value() }
+
+    fun editCheck(id: Int, text: String) {
+        if (checks.any { it.id == id && it.check.text != text }) setChecks(checks.map { if (it.id == id) it.copy(check = it.check.copy(text = text)) else it }, false)
+    }
+
+    fun toggleCheck(id: Int) = setChecks(checks.map { if (it.id == id) it.copy(check = it.check.copy(done = !it.check.done)) else it }, true)
+    fun uncheckAll() = setChecks(checks.map { it.copy(check = it.check.copy(done = false)) }, true)
+
+    fun removeDone() {
+        setChecks(checks.filter { !it.check.done }, true)
+        message = Message("Done items deleted") { undo() }
+    }
+
+    fun addCheck() {
+        // Ein leerer Punkt reicht, statt noch einen anzulegen.
+        val empty = checks.firstOrNull { !it.check.done && it.check.text.isBlank() }
+        val new = empty ?: row(Check(""))
+        if (empty == null) {
+            val at = checks.indexOfLast { !it.check.done } + 1
+            setChecks(checks.toMutableList().apply { add(at, new) }, true)
+        }
+        focusCheck = new.id
+    }
+
+    /** Enter mitten im Punkt: Der Rest kommt in einen neuen darunter. */
+    fun splitCheck(id: Int, before: String, after: String) {
+        val i = checks.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
+        if (before.isBlank() && after.isBlank()) return
+        val new = row(Check(after, false, checks[i].check.indent))
+        setChecks(checks.toMutableList().apply { set(i, checks[i].copy(check = checks[i].check.copy(text = before))); add(i + 1, new) }, true)
+        focusCheck = new.id
+    }
+
+    fun pasteChecks(id: Int, text: String) {
+        val i = checks.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
+        val lines = text.split('\n')
+        if (lines.size == 2 && lines[1].isBlank()) return splitCheck(id, lines[0], "")
+        val parts = lines.filter { it.isNotBlank() }.map { l -> parseChecks(l)?.single() ?: Check(l.trim()) }
+        if (parts.isEmpty()) return
+        val new = parts.mapIndexed { n, c -> if (n == 0) checks[i].copy(check = checks[i].check.copy(text = c.text)) else row(c) }
+        setChecks(checks.toMutableList().apply { removeAt(i); addAll(i, new) }, true)
+        focusCheck = new.last().id
+    }
+
+    fun removeCheck(id: Int) {
+        val i = checks.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
+        val before = checks.take(i).lastOrNull { it.check.done == checks[i].check.done }
+        setChecks(checks.filter { it.id != id }, true)
+        focusCheck = before?.id
+    }
+
     fun undo() = step(history.undo(body.edit()))
     fun redo() = step(history.redo(body.edit()))
     private fun step(to: Edit?) {
         body = (to ?: return).value()
+        readChecks()
         steps++
         saveSoon()
     }
@@ -507,6 +609,8 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun closeEditor() {
         val id = openId ?: return
+        // Leere Punkte am Ende nicht behalten.
+        if (asList && checks.any { it.check.text.isBlank() }) body = TextFieldValue(checks.map { it.check }.filter { it.text.isNotBlank() }.toBody())
         saveNow()
         // Leere Notizen gar nicht erst behalten.
         if (notes[id]?.isEmpty == true && recorder.noteId != id) notes.remove(listOf(id))

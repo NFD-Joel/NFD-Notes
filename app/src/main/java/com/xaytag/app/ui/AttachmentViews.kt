@@ -32,10 +32,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -162,7 +158,7 @@ private fun Tile(model: NotesModel, note: Note, a: Attachment, all: List<Attachm
         Alignment.Center,
     ) {
         image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (a.kind == FileKind.DRAWING) ContentScale.Fit else ContentScale.Crop) }
-        if (a.kind == FileKind.VIDEO) Icon(Icons.Default.PlayArrow, "Video", Modifier.size(48.dp).background(Color(0x99000000), RoundedCornerShape(50)), tint = Color.White)
+        if (a.kind == FileKind.VIDEO) Icon(painterResource(R.drawable.play), "Video", Modifier.size(48.dp).background(Color(0x99000000), RoundedCornerShape(50)), tint = Color.White)
         Box(Modifier.align(Alignment.BottomEnd)) { ItemMenu(model, note, a, menu) { menu = false } }
     }
 }
@@ -210,7 +206,7 @@ private fun AudioRow(model: NotesModel, note: Note, a: Attachment) {
     ) {
         IconButton({ if (!Sound.toggle(context, model.store.file(a))) model.message = Message("This recording can't be played") }) {
             if (mine && Sound.playing) Icon(painterResource(R.drawable.pause), "Pause", tint = MaterialTheme.colorScheme.primary)
-            else Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary)
+            else Icon(painterResource(R.drawable.play), "Play", tint = MaterialTheme.colorScheme.primary)
         }
         Column(Modifier.weight(1f)) {
             Text(a.name.substringBeforeLast('.'), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -250,9 +246,9 @@ fun PictureViewer(model: NotesModel, list: List<Attachment>, start: Int) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, key = { list[it].file }, pageSpacing = 16.dp) { ZoomPicture(model.store, list[it]) }
         Row(Modifier.fillMaxWidth().background(Color(0x99000000)).statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ model.closeView() }) { Icon(Icons.Default.Close, "Close picture", tint = Color.White) }
+            IconButton({ model.closeView() }) { Icon(painterResource(R.drawable.close), "Close picture", tint = Color.White) }
             Text(list[pager.currentPage].name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton({ context.startActivity(model.store.shareIntent(listOf(list[pager.currentPage]), null, null)) }) { Icon(Icons.Default.Share, "Share picture", tint = Color.White) }
+            IconButton({ context.startActivity(model.store.shareIntent(listOf(list[pager.currentPage]), null, null)) }) { Icon(painterResource(R.drawable.share), "Share picture", tint = Color.White) }
         }
         if (list.size > 1) Text("${pager.currentPage + 1} / ${list.size}", Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), color = Color.White)
     }

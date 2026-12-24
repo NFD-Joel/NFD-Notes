@@ -56,6 +56,15 @@ class Notes(private val context: Context) {
     var backingUp by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+    /** Farbige Quadrate in den Listen. Aus: alles bleibt grau, die gewählten Farben bleiben gespeichert. */
+    var accents by mutableStateOf(prefs.getBoolean("accents", true))
+        private set
+
+    fun showAccents(on: Boolean) {
+        accents = on
+        prefs.edit { putBoolean("accents", on) }
+    }
+
     var trashDays by mutableStateOf(prefs.getInt("trashDays", 30))
         private set
     var hintClosed by mutableStateOf(prefs.getBoolean("hintClosed", false))

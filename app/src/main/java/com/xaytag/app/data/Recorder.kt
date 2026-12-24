@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.xaytag.app.core.Note
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -33,6 +34,8 @@ class Recorder(private val context: Context, private val notes: Notes) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var recorder: MediaRecorder? = null
     private var tick: Job? = null
+    /** Alle Pegel, für die kleine Wellenform in der Liste. */
+    private var all = ByteArrayOutputStream()
     private var counted = 0L
     private var since = 0L
     private var lastSound = 0L
@@ -99,6 +102,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
         lastSound = since
         elapsed = 0
         levels = emptyList()
+        all = ByteArrayOutputStream()
         silent = false
         AudioService.refresh(context)
         tick = scope.launch {
@@ -110,6 +114,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
                 elapsed = counted + now - since
                 val level = runCatching { r.maxAmplitude / 32_767f }.getOrDefault(0f)
                 levels = (levels + level).takeLast(120)
+                all.write((level * 255).toInt().coerceIn(0, 255))
                 if (level > 0f) lastSound = now
                 silent = now - lastSound > 4000
                 if (++round % 50 == 0 && dir.usableSpace < 100_000_000) {
@@ -158,7 +163,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
         if (!active) return
         val id = noteId
         val into = folder
-        end()?.let { keep(it, id, into, true) }
+        end()?.let { keep(it, id, into, true, all.toByteArray()) }
     }
 
     fun discard() {
@@ -170,7 +175,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
 
     private fun folderFile(raw: File) = File(dir, raw.nameWithoutExtension + ".folder")
 
-    private fun keep(file: File, id: String?, into: String, now: Boolean) {
+    private fun keep(file: File, id: String?, into: String, now: Boolean, loud: ByteArray? = null) {
         saving++
         scope.launch {
             val time = file.nameWithoutExtension.substringAfter('_')
@@ -181,6 +186,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
                 }
             }
             result.onSuccess { a ->
+                loud?.let { notes.store.saveMini(a, it) }
                 if (id == null || notes[id] == null) {
                     val t = System.currentTimeMillis()
                     val own = Note(UUID.randomUUID().toString(), "Recording ${time.dropLast(3)}", "", into, created = t, modified = t, files = listOf(a), recording = true)

@@ -22,6 +22,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Sonst legt Android einen weißen Streifen hinter die drei Knöpfe.
+        window.isNavigationBarContrastEnforced = false
         if (savedInstanceState == null) handle(intent)
         setContent { AppTheme { Root(model) } }
     }

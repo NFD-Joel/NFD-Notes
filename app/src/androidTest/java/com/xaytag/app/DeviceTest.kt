@@ -48,6 +48,7 @@ class DeviceTest {
         waitFor("nicht geladen") { main { app.notes.all } != null }
         main {
             app.notes.chooseBackup(null)
+            app.notes.showAccents(true)
             if (app.recorder.active) app.recorder.discard()
             app.notes.waiting = null
             app.notes.removePassword()
@@ -64,7 +65,7 @@ class DeviceTest {
 
     private fun launch() {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        see("NFD Notes")
+        obj("Notes")
     }
 
     private fun shot(name: String) {
@@ -112,6 +113,8 @@ class DeviceTest {
         tap("New note")
         field(0).text = "Einkauf"
         field(1).click()
+        keys("Liste")
+        enter()
         tap("Checklist")
         keys("Milch")
         enter()
@@ -120,29 +123,170 @@ class DeviceTest {
         enter()
         tap("Bold")
         keys("wichtig")
-        waitFor("falscher Text: ${body()}") { body() == "- [ ] Milch\n- [ ] Brot\n**wichtig**" }
+        waitFor("falscher Text: ${body()}") { body() == "Liste\n- [ ] Milch\n- [ ] Brot\n**wichtig**" }
         shot("01-editor")
-        // Kästchen antippen
-        val f = field(1).visibleBounds
+        // Gezeichnetes Kästchen antippen
         device.pressBack()
         Thread.sleep(800)
         val g = field(1).visibleBounds
-        device.click(g.left + 18, g.top + (g.height() / 3) / 2)
-        waitFor("nicht abgehakt: ${body()} $f $g") { body().startsWith("- [x] Milch\n- [ ] Brot") }
+        device.click(g.left + 22, g.top + g.height() * 3 / 8)
+        waitFor("nicht abgehakt: ${body()} $g") { body().startsWith("Liste\n- [x] Milch\n- [ ] Brot") }
         shot("02-checked")
         tap("Undo")
-        waitFor("nicht rückgängig") { body().startsWith("- [ ] Milch") }
+        waitFor("nicht rückgängig") { body().startsWith("Liste\n- [ ] Milch") }
         tap("Redo")
-        waitFor("nicht wiederholt") { body().startsWith("- [x] Milch") }
+        waitFor("nicht wiederholt") { body().startsWith("Liste\n- [x] Milch") }
         tap("Back")
         see("Einkauf")
-        see("1/2 done")
+        see("1 of 2")
         // Nichts bleibt von einer leeren Notiz
         tap("New note")
         tap("Back")
         waitFor("leere Notiz blieb") { main { app.notes.all!!.size } == 1 }
         // Nach einem Neustart der Datenbank ist alles noch da
-        waitFor("nicht gespeichert") { com.xaytag.app.data.Database(context).notes().single().body.startsWith("- [x] Milch") }
+        waitFor("nicht gespeichert") { com.xaytag.app.data.Database(context).notes().single().body.startsWith("Liste\n- [x] Milch") }
+    }
+
+    @Test fun checklist() {
+        launch()
+        tap("New note")
+        field(0).text = "Packen"
+        field(1).click()
+        tap("Checklist")
+        obj("Add item")
+        Thread.sleep(500)
+        keys("Zelt")
+        enter()
+        keys("Lampe")
+        enter()
+        keys("Kocher")
+        waitFor("falsch: ${body()}") { body() == "- [ ] Zelt\n- [ ] Lampe\n- [ ] Kocher" }
+        // Leerer Punkt verschwindet mit der Löschtaste, danach steht man im vorigen
+        enter()
+        waitFor("kein neuer") { body().endsWith("\n- [ ] ") }
+        device.pressDelete()
+        waitFor("bleibt: ${body()}") { body().endsWith("Kocher") }
+        Thread.sleep(400)
+        keys("e")
+        waitFor("Cursor falsch: ${body()}") { body().endsWith("Kochere") }
+        shot("60-checklist-keyboard")
+        device.pressBack()
+        tap("Check Lampe")
+        waitFor("nicht abgehakt: ${body()}") { body() == "- [ ] Zelt\n- [x] Lampe\n- [ ] Kochere" }
+        see("1 of 3")
+        obj("Uncheck Lampe")
+        shot("61-checklist")
+        tap("Uncheck all")
+        waitFor("noch abgehakt") { "[x]" !in body() }
+        tap("Undo")
+        waitFor("nicht zurück") { "[x] Lampe" in body() }
+        tap("More")
+        shot("62-menu")
+        tap("Show as text")
+        waitFor("kein Text") { device.findObjects(By.clazz("android.widget.EditText")).size == 2 }
+        tap("More")
+        tap("Show as checklist")
+        obj("Add item")
+        tap("More")
+        tap("Delete done items")
+        waitFor("nicht gelöscht: ${body()}") { body() == "- [ ] Zelt\n- [ ] Kochere" }
+        // Ein leerer Punkt bleibt beim Schließen nicht zurück
+        tap("Add item")
+        waitFor("kein leerer Punkt") { body().endsWith("- [ ] ") }
+        tap("Back")
+        waitFor("leerer Punkt blieb: ${body()}") { body() == "- [ ] Zelt\n- [ ] Kochere" }
+        if (!device.hasObject(By.text("Checklists"))) tap("Back")
+        put("Nur Text" to "abc")
+        tap("Checklists")
+        see("Packen")
+        waitFor("Text dabei") { !device.hasObject(By.text("Nur Text")) }
+        tap("Packen")
+        obj("Add item")
+    }
+
+    @Test fun colorsAndMarker() {
+        put("Milch kaufen" to "Text", "Miete" to "Am ersten", "Reise" to "- [x] Pass\n- [ ] Koffer")
+        val a = app.notes.store.save("Ton.m4a") { tone(it) }
+        main { app.notes.put(listOf(Note("ton", "Interview", "", created = 1, modified = System.currentTimeMillis() - 90_000_000L, files = listOf(a), recording = true, color = "teal"))) }
+        launch()
+        obj("Miete").longClick()
+        tap("Color")
+        shot("63-colors")
+        tap("Orange")
+        waitFor("keine Farbe") { main { app.notes.all!!.single { it.title == "Miete" }.color } == "orange" }
+        val id = main { app.notes.all!!.single { it.title == "Reise" }.id }
+        main { app.notes.change(listOf(id)) { it.copy(color = "violet", pinned = true) } }
+        waitFor("keine Wellenform") { app.notes.store.knownMini(a) != null }
+        shot("64-accents")
+        waitFor("nicht gespeichert") { com.xaytag.app.data.Database(context).notes().any { it.title == "Miete" && it.color == "orange" } }
+        // Schalter aus: alles grau, die Farben bleiben gespeichert
+        obj("Folders").click()
+        tap("Settings")
+        tap("Color accents")
+        waitFor("noch an") { !main { app.notes.accents } }
+        shot("65-settings")
+        tap("Back")
+        shot("66-no-accents")
+        obj("Miete").longClick()
+        obj("Move")
+        assertFalse(device.hasObject(By.text("Color")))
+        tap("Clear selection")
+        assertEquals("orange", main { app.notes.all!!.single { it.title == "Miete" }.color })
+        // Textmarker
+        tap("Milch kaufen")
+        field(1).click()
+        tap("Text marker")
+        tap("Mark yellow")
+        waitFor("nicht markiert: ") { main { app.notes.all!!.single { it.title == "Milch kaufen" }.body } == "==Text==" }
+        assertEquals("Text", field(1).text)
+        shot("67-marker")
+        tap("Mark teal")
+        waitFor("andere Farbe") { main { app.notes.all!!.single { it.title == "Milch kaufen" }.body } == "==Text==<!--teal-->" }
+        tap("Remove mark")
+        waitFor("bleibt") { main { app.notes.all!!.single { it.title == "Milch kaufen" }.body } == "Text" }
+    }
+
+    @Test fun darkLook() {
+        sh("cmd uimode night yes")
+        try {
+            put(
+                "Wochenplan" to "Das ist ==wichtig== und ==ruhig==<!--teal-->, **fett** auch.\n\n- [x] Pass\n- [ ] Koffer\n\n# Danach\nMehr Text", "Einkauf" to "- [x] Milch\n- [x] Eier\n- [ ] Brot\n- [ ] Kaffee",
+                "Miete" to "Am ersten des Monats", "Idee" to "Etwas",
+            )
+            val a = app.notes.store.save("Ton.m4a") { tone(it) }
+            val now = System.currentTimeMillis()
+            main {
+                app.notes.put(listOf(Note("ton", "Interview", "", created = now, modified = now - 200_000_000, files = listOf(a), recording = true, color = "red")))
+                app.notes.change(app.notes.all!!.filter { it.title == "Wochenplan" }.map { it.id }) { it.copy(color = "yellow", pinned = true, remind = now + 9_000_000) }
+                app.notes.change(app.notes.all!!.filter { it.title == "Einkauf" }.map { it.id }) { it.copy(color = "green") }
+            }
+            launch()
+            waitFor("keine Wellenform") { app.notes.store.knownMini(a) != null }
+            shot("70-dark-list")
+            tap("Wochenplan")
+            shot("71-dark-note")
+            tap("Change reminder")
+            see("Tomorrow morning")
+            shot("72-dark-reminder")
+            tap("Cancel")
+            tap("Back")
+            tap("Einkauf")
+            shot("73-dark-checklist")
+            tap("Back")
+            tap("Interview")
+            shot("74-dark-player")
+            tap("Back")
+            sh("cmd uimode night no")
+            Thread.sleep(1500)
+            shot("75-light-list")
+            tap("Wochenplan")
+            shot("76-light-note")
+            tap("Back")
+            tap("Einkauf")
+            shot("77-light-checklist")
+        } finally {
+            sh("cmd uimode night no")
+        }
     }
 
     @Test fun lookOfFormatting() {
@@ -381,7 +525,6 @@ class DeviceTest {
         assertTrue("$length statt $total", length in (total - 1500).toInt()..(total + 1500).toInt())
         assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
         put("Eine Notiz" to "mit Text")
-        obj("Folders").click()
         tap("Recordings")
         tap("Play Vorlesung")
         waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
@@ -397,8 +540,7 @@ class DeviceTest {
         tap("Play")
         waitFor("hört nicht auf") { main { com.xaytag.app.data.Sound.current } == null }
         tap("Back")
-        obj("Folders").click()
-        tap("All notes")
+        tap("All")
         see("Eine Notiz")
         shot("32-mixed")
         obj("Vorlesung").longClick()
@@ -536,7 +678,6 @@ class DeviceTest {
         shot("51-set")
         waitFor("nicht gespeichert") { only().repeat == "weekly" && only().remind!! > System.currentTimeMillis() + 3_500_000 }
         tap("Back")
-        obj("Folders").click()
         tap("Reminders")
         see("Zahnarzt")
         see("Every week")
@@ -704,7 +845,7 @@ class DeviceTest {
         assertTrue(!only().recording && only().body == "Wichtig")
         device.pressBack()
         Thread.sleep(500)
-        if (!device.hasObject(By.text("NFD Notes"))) tap("Back")
+        if (!device.hasObject(By.text("Checklists"))) tap("Back")
         // Verwerfen hinterlässt nichts
         tap("Record")
         obj("Stop and save")
@@ -712,7 +853,7 @@ class DeviceTest {
         see("Discard recording?")
         device.findObjects(By.text("Discard")).maxByOrNull { it.visibleBounds.right }!!.click()
         waitFor("läuft noch") { !main { app.recorder.active } }
-        see("NFD Notes")
+        obj("Checklists")
         assertEquals(1, main { app.notes.all!!.size })
         assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
     }

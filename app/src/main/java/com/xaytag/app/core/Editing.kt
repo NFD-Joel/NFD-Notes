@@ -106,6 +106,8 @@ fun checkCount(text: String): Pair<Int, Int> {
     return done to all
 }
 
+private val MARKED = Regex("(?<!\\w)==(?=[^\\s=])(.+?)(?<=[^\\s=])==(?:<!--\\w+-->)?|(?<=\\w)==(?=[^\\s=])(.+?)(?<=[^\\s=])==(?:<!--\\w+-->)?(?!\\w)")
+
 fun plainLine(line: String): String {
     val m = MARKER.find(line)!!
     val mark = m.groupValues[2]
@@ -113,12 +115,12 @@ fun plainLine(line: String): String {
     val rest = line.substring(m.value.length)
     if (rest.isBlank()) return ""
     if (Regex("^([-*_])(\\s*\\1){2,}\\s*$").matches(line.trim())) return ""
-    return box + rest.replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1").replace(Regex("\\*\\*|~~|`"), "").replace(Regex("(?<!\\w)_|_(?!\\w)"), "").replace(Regex("(?<![\\w*])\\*([^\\s*][^*]*)\\*(?![\\w*])"), "$1").trim()
+    return box + rest.replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1").replace(MARKED) { it.groupValues[1].ifEmpty { it.groupValues[2] } }.replace(Regex("\\*\\*|~~|`"), "").replace(Regex("(?<!\\w)_|_(?!\\w)"), "").replace(Regex("(?<![\\w*])\\*([^\\s*][^*]*)\\*(?![\\w*])"), "$1").trim()
 }
 
 // ---- Aussehen beim Schreiben
 
-enum class Look { H1, H2, H3, BOLD, ITALIC, STRIKE, CODE, LINK, MARK, DONE, QUOTE }
+enum class Look { H1, H2, H3, BOLD, ITALIC, STRIKE, CODE, LINK, MARK, DONE, QUOTE, BOX, YELLOW, ORANGE, RED, GREEN, TEAL, VIOLET }
 data class Styled(val start: Int, val end: Int, val look: Look)
 
 /**
@@ -129,6 +131,8 @@ data class Styled(val start: Int, val end: Int, val look: Look)
 class Shown(
     val text: String, val styles: List<Styled>, val links: List<Triple<Int, Int, String>>,
     val spans: List<Span>, val hidden: List<Pair<Int, Int>>, val heads: List<Pair<Int, Int>>, val fences: List<Pair<Int, Int>>,
+    /** Kästchen: Stelle und ob abgehakt. */
+    val boxes: List<Pair<Int, Boolean>>,
 ) {
     private val forward = IntArray(text.length + 1)
     private val back: IntArray
@@ -149,6 +153,8 @@ class Shown(
         visible = out.toString()
         back = source.toIntArray()
         heads.forEach { (a, b) -> back[forward[a]] = b }
+        // Hinter einem Textmarker schreibt man ohne Farbe weiter, sonst käme man am Textende nie wieder heraus.
+        spans.sortedByDescending { it.a }.forEach { if (markerColor(it.looks) != null) back[forward[it.d]] = maxOf(back[forward[it.d]], it.d) }
     }
 
     fun toVisible(i: Int) = forward[i.coerceIn(0, text.length)]
@@ -167,7 +173,10 @@ private val INLINE = Regex(
         // Direkt hinter einem Wort, während man davor noch schreibt.
         "|(?<=[^\\W_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\w_])" +
         "|(?<![\\w*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\w*])" +
-        "|(https?://[^\\s<>)]+)",
+        "|(https?://[^\\s<>)]+)" +
+        // Textmarker. Nicht mitten in Ausdrücken wie x==1 && y==2.
+        "|(?<!\\w)==(?=[^\\s=])(.+?)(?<=[^\\s=])==(?:<!--(\\w+)-->)?" +
+        "|(?<=\\w)==(?=[^\\s=])(.+?)(?<=[^\\s=])==(?:<!--(\\w+)-->)?(?!\\w)",
 )
 
 /** [cursor]: Dort darf ein leeres Paar stehen oder ein Leerzeichen vor dem Ende, solange man schreibt. */
@@ -179,6 +188,7 @@ fun show(text: String, cursor: Int = -1): Shown {
     val spans = ArrayList<Span>()
     val heads = ArrayList<Pair<Int, Int>>()
     val fences = ArrayList<Pair<Int, Int>>()
+    val boxes = ArrayList<Pair<Int, Boolean>>()
     val pairs = if (cursorMatters(text, cursor)) emptyPairs(text, cursor) else emptyList()
     if (pairs.isNotEmpty()) {
         val n = pairs.sumOf { it.length }
@@ -210,6 +220,13 @@ fun show(text: String, cursor: Int = -1): Shown {
                 g[5] != null -> mark(2, true, Look.BOLD)
                 g[6] != null -> mark(2, true, Look.STRIKE)
                 g[7] != null || g[8] != null || g[9] != null -> mark(1, true, Look.ITALIC)
+                g[11] != null || g[13] != null -> {
+                    val look = markerLook((g[12] ?: g[14])?.value)
+                    val end = a + 2 + (g[11] ?: g[13])!!.value.length
+                    styles += Styled(a + 2, end, look)
+                    spans += Span(a, a + 2, end, b, setOf(look))
+                    inline(a + 2, end)
+                }
                 g[10] != null -> {
                     styles += Styled(a, b, Look.LINK)
                     links += Triple(a, b, g[10]!!.value)
@@ -236,6 +253,8 @@ fun show(text: String, cursor: Int = -1): Shown {
                     val done = mark[3] != ' '
                     // "- [ ] " hat sechs Zeichen: Kästchen an die Stelle der Klammer, der Rest wird leer.
                     out.replace(p, p + 6, if (done) "☑     " else "☐     ")
+                    styles += Styled(p, p + 1, Look.BOX)
+                    boxes += p to done
                     if (done && rest < end) styles += Styled(rest, end, Look.DONE)
                 }
                 mark.isNotEmpty() && mark[0] in "-*+" -> out.replace(p, p + 1, "•")
@@ -262,7 +281,7 @@ fun show(text: String, cursor: Int = -1): Shown {
         inner = n
     }
     val hidden = (heads + spans.flatMap { listOf(it.a to it.b, it.c to it.d) }).sortedBy { it.first }
-    return Shown(out.toString(), styles.filter { it.start < it.end }, links, spans, hidden, heads, fences)
+    return Shown(out.toString(), styles.filter { it.start < it.end }, links, spans, hidden, heads, fences, boxes)
 }
 
 /** Rückgängig und Wiederholen. Schnelles Tippen zählt als ein Schritt. */

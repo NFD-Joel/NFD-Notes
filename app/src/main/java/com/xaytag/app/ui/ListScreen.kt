@@ -17,20 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,8 +62,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -147,7 +144,7 @@ fun Root(model: NotesModel) {
             Screen.CUT -> AudioEditor(model)
         }
         if (!closed) model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 96.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = 88.dp))
     }
     model.notes.waiting?.let { w ->
         PasswordDialog("Backup password", "${plural(w.paths.size, "locked item")} in this backup. Enter the password you set for it.", "Restore", false, { model.notes.waiting = null }) { p ->
@@ -174,6 +171,7 @@ private fun ListScreen(model: NotesModel) {
     val selected = model.selection
     var move by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var paint by remember { mutableStateOf<Set<String>?>(null) }
     var erase by remember { mutableStateOf<Set<String>?>(null) }
     val record = rememberRecord(model, true)
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
@@ -188,32 +186,16 @@ private fun ListScreen(model: NotesModel) {
         Scaffold(
             topBar = {
                 when {
-                    selected.isNotEmpty() -> TopAppBar(
-                        title = { Text("${selected.size} selected") },
-                        navigationIcon = { IconButton({ model.selection = emptySet() }) { Icon(Icons.Default.Close, "Clear selection") } },
-                        actions = { TextButton({ model.selection = model.shown.mapTo(LinkedHashSet()) { it.id } }) { Text("All") } },
-                    )
-                    model.searching -> SearchBar(model)
-                    else -> TopAppBar(
-                        title = { Text(placeName(place), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        navigationIcon = { IconButton({ scope.launch { drawer.open() } }) { Icon(Icons.Default.Menu, "Folders") } },
-                        actions = {
-                            if (trash) {
-                                if (model.shown.isNotEmpty()) TextButton({ erase = model.shown.mapTo(HashSet()) { it.id } }) { Text("Empty") }
-                            } else IconButton(model::startSearch) { Icon(Icons.Default.Search, "Search") }
-                        },
-                    )
+                    model.searching && selected.isEmpty() -> SearchBar(model)
+                    else -> Header(model, { scope.launch { drawer.open() } }) { erase = model.shown.mapTo(HashSet()) { it.id } }
                 }
             },
             bottomBar = {
-                if (selected.isNotEmpty()) SelectionBar(model, trash, selected, { move = true }) { erase = selected }
+                if (selected.isNotEmpty()) SelectionBar(model, trash, selected, { move = true }, { paint = selected }) { erase = selected }
                 else RecordBar(model, Modifier.navigationBarsPadding())
             },
             floatingActionButton = {
-                if (selected.isEmpty() && !trash && !model.searching) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (!model.recorder.active) SmallFloatingActionButton(record, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) { Icon(painterResource(R.drawable.mic), "Record") }
-                    FloatingActionButton({ model.new() }) { Icon(Icons.Default.Add, "New note") }
-                }
+                if (selected.isEmpty() && !trash && !model.searching) NewButton(model, record)
             },
         ) { insets ->
             Column(Modifier.padding(insets).fillMaxSize()) {
@@ -226,29 +208,51 @@ private fun ListScreen(model: NotesModel) {
                         when {
                             model.searching -> if (model.query.isBlank()) "Search all notes." else "Nothing found."
                             trash -> "The trash is empty."
+                            place == Place.Checklists -> "No checklists yet. Start a note and tap the checklist button."
                             place == Place.Reminders -> "No reminders. Open a note and tap the bell to set one."
                             place == Place.Recordings -> "No recordings yet. Tap the microphone to start one."
                             else -> "Nothing here yet. Tap + to write a note or the microphone to record."
                         },
                     )
                     else -> {
-                        val order = remember(list) { list.map { it.id } }
+                        val plain = trash || model.searching || place == Place.Reminders
+                        // Überschriften stehen als eigene Zeilen dazwischen, mit # davor.
+                        val rows = remember(list, plain) {
+                            if (plain) list else buildList<Any> {
+                                val today = java.time.LocalDate.now()
+                                val seen = HashSet<String>()
+                                list.forEach { n ->
+                                    val name = section(n, today)
+                                    if (seen.add(name)) add("#$name")
+                                    add(n)
+                                }
+                            }
+                        }
+                        val order = remember(rows) { rows.map { if (it is Note) it.id else it as String } }
+                        // Ganz oben bleibt ganz oben, auch wenn darüber etwas Neues dazukommt.
+                        val state = model.listState
+                        val top = Snapshot.withoutReadObservation { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 }
+                        DisposableEffect(rows) {
+                            if (top) state.requestScrollToItem(0)
+                            onDispose {}
+                        }
                         LazyColumn(
                             Modifier.fillMaxSize().dragSelect(
-                                model.listState, order, selected, { at -> model.listState.indexAt(at)?.let(order::getOrNull) },
-                            ) { model.selection = it },
-                            model.listState, contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 160.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                                model.listState, order, selected, { at -> model.listState.indexAt(at)?.let(order::getOrNull)?.takeIf { it[0] != '#' } },
+                            ) { ids -> model.selection = ids.filterTo(LinkedHashSet()) { it[0] != '#' } },
+                            model.listState, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 140.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(list, key = { it.id }) { note ->
+                            items(rows, key = { if (it is Note) it.id else it }, contentType = { it is Note }) { note ->
+                                if (note !is Note) {
+                                    Text((note as String).drop(1), Modifier.padding(start = 4.dp, top = 6.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    return@items
+                                }
                                 val click = {
                                     if (selected.isNotEmpty()) model.toggle(note.id)
                                     else if (trash) model.message = Message("This ${noun(listOf(note))} is in the trash", "Restore") { model.restore(setOf(note.id)) }
                                     else model.open(note.id)
                                 }
-                                val showFolder = place !is Place.Folder || model.searching
-                                if (note.locked) LockedRow(note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
-                                else if (note.recording) RecordingRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
-                                else NoteRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
+                                ItemRow(model, note, note.id in selected, place !is Place.Folder || model.searching, trash, click) { model.toggle(note.id) }
                             }
                         }
                     }
@@ -257,6 +261,7 @@ private fun ListScreen(model: NotesModel) {
         }
     }
 
+    paint?.let { ids -> ColorDialog(ids.mapNotNullTo(HashSet()) { model.notes[it]?.color }.singleOrNull(), { paint = null }) { model.paint(ids, it) } }
     if (move) FolderDialog(model.notes.folders, { move = false }, { newFolder = { model.move(selected, com.xaytag.app.core.cleanFolder(it)) } }) { model.move(selected, it) }
     newFolder?.let { then ->
         NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = null }) { then(it) }
@@ -267,11 +272,57 @@ private fun ListScreen(model: NotesModel) {
 }
 
 private fun placeName(place: Place) = when (place) {
-    Place.All -> "NFD Notes"
+    Place.All -> "Notes"
+    Place.Checklists -> "Checklists"
     Place.Recordings -> "Recordings"
     Place.Reminders -> "Reminders"
     Place.Trash -> "Trash"
     is Place.Folder -> place.path.substringAfterLast('/')
+}
+
+/** Großer Titel und darunter die Filter. */
+@Composable
+private fun Header(model: NotesModel, folders: () -> Unit, empty: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val place = model.place
+    Column(Modifier.background(colors.background).statusBarsPadding().padding(top = 10.dp, bottom = 10.dp)) {
+        // Gleich hoch wie sonst, damit die Liste beim Auswählen nicht unter dem Finger wegspringt.
+        val count = model.selection.size
+        if (count > 0) Row(Modifier.padding(start = 6.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ model.selection = emptySet() }) { Icon(painterResource(R.drawable.close), "Clear selection") }
+            Text("$count selected", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleLarge)
+            TextButton({ model.selection = model.shown.mapTo(LinkedHashSet()) { it.id } }) { Text("Select all") }
+        } else Row(Modifier.padding(start = 20.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (place == Place.Trash || place is Place.Folder) placeName(place) else "Notes", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (place == Place.Trash) {
+                if (model.shown.isNotEmpty()) TextButton(empty) { Text("Empty") }
+            } else IconButton(model::startSearch) { Icon(painterResource(R.drawable.search), "Search") }
+            IconButton(folders) { Icon(painterResource(R.drawable.folder), "Folders") }
+        }
+        if (place != Place.Trash && !model.searching) Row(Modifier.fillMaxWidth().alpha(if (count > 0) 0.4f else 1f).horizontalScroll(rememberScrollState()).padding(20.dp, 8.dp, 20.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+            for (p in listOf(Place.All, Place.Checklists, Place.Recordings, Place.Reminders)) {
+                val on = p == place
+                Text(
+                    if (p == Place.All) "All" else placeName(p),
+                    Modifier.clip(RoundedCornerShape(12.dp)).background(if (on) colors.inverseSurface else colors.surfaceContainerLow).clickable(count == 0) { model.go(p) }
+                        .semantics { this.selected = on }.padding(16.dp, 10.dp),
+                    color = if (on) colors.inverseOnSurface else colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewButton(model: NotesModel, record: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.clip(RoundedCornerShape(22.dp)).background(colors.primaryContainer), verticalAlignment = Alignment.CenterVertically) {
+        if (!model.recorder.active) {
+            Box(Modifier.size(64.dp).clickable(onClick = record), Alignment.Center) { Icon(painterResource(R.drawable.mic), "Record", Modifier.size(27.dp), tint = colors.onPrimaryContainer) }
+            Box(Modifier.size(1.dp, 32.dp).background(colors.onPrimaryContainer.copy(alpha = 0.35f)))
+        }
+        Box(Modifier.size(64.dp).clickable { model.new() }, Alignment.Center) { Icon(painterResource(R.drawable.plus), "New note", Modifier.size(28.dp), tint = colors.onPrimaryContainer) }
+    }
 }
 
 @Composable
@@ -279,7 +330,7 @@ private fun BackupHint(model: NotesModel) {
     val notes = model.notes
     val error = notes.backupError
     if (error == null && (notes.backupFolder != null || notes.hintClosed || notes.all.isNullOrEmpty())) return
-    Card(Modifier.fillMaxWidth().padding(12.dp, 0.dp, 12.dp, 8.dp)) {
+    Card(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp), RoundedCornerShape(18.dp)) {
         Column(Modifier.padding(16.dp, 14.dp, 8.dp, 4.dp)) {
             Text(error?.let { "Backup problem: $it" } ?: "Your notes are only on this phone. Choose a folder to back them up automatically.", Modifier.padding(end = 8.dp))
             Row(Modifier.align(Alignment.End)) {
@@ -305,72 +356,41 @@ private fun SearchBar(model: NotesModel) {
                 ),
             )
         },
-        navigationIcon = { IconButton(model::endSearch) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        navigationIcon = { IconButton(model::endSearch) { Icon(painterResource(R.drawable.back), "Back") } },
     )
 }
 
 @Composable
-private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, onMove: () -> Unit, onErase: () -> Unit) {
+private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, onMove: () -> Unit, onPaint: () -> Unit, onErase: () -> Unit) {
     val context = LocalContext.current
-    BottomAppBar {
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-            if (trash) {
-                TextButton({ model.restore(ids) }) { Text("Restore") }
-                TextButton(onErase) { Text("Delete forever", color = MaterialTheme.colorScheme.error) }
-            } else {
-                TextButton({ model.pin(ids) }) { Text(if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") }
-                TextButton(onMove) { Text("Move") }
-                TextButton({ model.lock(ids) }) { Text(if (ids.all { model.notes[it]?.locked == true }) "Unlock" else "Lock") }
-                TextButton({ model.guarded(ids) { share(context, model.store, ids.mapNotNull { model.notes[it] }) } }) { Text("Share") }
-                TextButton({ model.trash(ids) }) { Text("Delete") }
-            }
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).navigationBarsPadding().padding(4.dp, 6.dp), Arrangement.SpaceEvenly) {
+        @Composable fun act(icon: Int, name: String, color: Color = colors.onSurface, work: () -> Unit) = Column(
+            Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = work).padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(painterResource(icon), null, tint = color)
+            Text(name, Modifier.padding(top = 3.dp), color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+        if (trash) {
+            act(R.drawable.undo, "Restore") { model.restore(ids) }
+            act(R.drawable.trash, "Delete forever", colors.error, onErase)
+        } else {
+            act(R.drawable.pin, if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") { model.pin(ids) }
+            if (model.notes.accents) act(R.drawable.color, "Color", work = onPaint)
+            act(R.drawable.folder, "Move", work = onMove)
+            act(R.drawable.lock, if (ids.all { model.notes[it]?.locked == true }) "Unlock" else "Lock") { model.lock(ids) }
+            act(R.drawable.share, "Share") { model.guarded(ids) { share(context, model.store, ids.mapNotNull { model.notes[it] }) } }
+            act(R.drawable.trash, "Delete") { model.trash(ids) }
         }
     }
 }
 
 fun share(context: android.content.Context, store: Attachments, items: List<Note>) {
     val notes = items.filterNot { it.recording }
-    val text = notes.joinToString("\n\n---\n\n") { n -> listOf(n.title, n.body).filter { it.isNotBlank() }.joinToString("\n\n") }
+    val text = notes.joinToString("\n\n---\n\n") { n -> listOf(n.title, n.body).filter { it.isNotBlank() }.joinToString("\n\n") }.replace(Regex("==<!--\\w+-->"), "==")
     if (text.length > 200_000) return android.widget.Toast.makeText(context, "That's too much text to share at once", android.widget.Toast.LENGTH_LONG).show()
     val files = items.flatMap { if (it.recording) listOfNotNull(namedSound(it)) else it.files }.filter { store.file(it).isFile }.take(100)
     context.startActivity(store.shareIntent(files, text, notes.singleOrNull()?.title))
-}
-
-@Composable
-private fun NoteRow(model: NotesModel, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val store = model.store
-    val (heading, preview, checks) = remember(note) { Triple(note.heading, note.preview, checkCount(note.body)) }
-    val picture = note.files.firstOrNull { it.kind == FileKind.IMAGE || it.kind == FileKind.DRAWING || it.kind == FileKind.VIDEO }
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (selected) colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface) else colors.surfaceContainerLow, RoundedCornerShape(14.dp))
-            .selectable(onClick, onSelect).padding(16.dp, 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Column(Modifier.weight(1f)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(heading, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (note.pinned) Icon(painterResource(R.drawable.pin), "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.primary)
-            if (selected) Icon(Icons.Default.CheckCircle, "Selected", Modifier.padding(start = 8.dp).size(20.dp), tint = colors.primary)
-        }
-        if (preview.isNotEmpty()) Text(preview, Modifier.padding(top = 2.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        val info = listOfNotNull(
-            if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified),
-            note.folder.takeIf { showFolder && it.isNotEmpty() }, checks.takeIf { it.second > 0 }?.let { "${it.first}/${it.second} done" },
-            if (model.recorder.noteId == note.id) "recording" else null,
-            note.files.size.takeIf { it > 0 }?.let { plural(it, "attachment") },
-        ).joinToString(" · ")
-        Text(info, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline)
-        if (!trash) ReminderLine(note, Modifier.padding(top = 4.dp))
-      }
-      if (picture != null) {
-        val image by preview(store, picture, 300)
-        Box(Modifier.padding(start = 12.dp).size(60.dp).clip(RoundedCornerShape(10.dp)).background(if (picture.kind == FileKind.DRAWING) Color.White else colors.surfaceVariant)) {
-            image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (picture.kind == FileKind.DRAWING) ContentScale.Fit else ContentScale.Crop) }
-        }
-      }
-    }
 }
 
 fun ago(time: Long): String = System.currentTimeMillis().let { now ->
@@ -395,8 +415,6 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
         LazyColumn(contentPadding = PaddingValues(12.dp)) {
             item { Text("NFD Notes", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge) }
             item { Entry("All notes", R.drawable.note, 0, all.count { it.trashed == null }, model.place == Place.All) { go(Place.All) } }
-            item { Entry("Recordings", R.drawable.mic, 0, all.count { n -> n.trashed == null && n.recording }, model.place == Place.Recordings) { go(Place.Recordings) } }
-            item { Entry("Reminders", R.drawable.bell, 0, all.count { it.trashed == null && it.remind != null }, model.place == Place.Reminders) { go(Place.Reminders) } }
             items(model.notes.folders, key = { it }) { f ->
                 var menu by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -404,7 +422,7 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
                         Entry(f.substringAfterLast('/'), R.drawable.folder, f.count { it == '/' }, all.count { it.trashed == null && it.folder == f }, model.place == Place.Folder(f)) { go(Place.Folder(f)) }
                     }
                     Box {
-                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Folder options for ${f.substringAfterLast('/')}") }
+                        IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "Folder options for ${f.substringAfterLast('/')}") }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("Rename") }, { menu = false; rename = f })
                             DropdownMenuItem({ Text("Remove folder") }, { menu = false; remove = f })
@@ -414,15 +432,15 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
             }
             item {
                 Row(Modifier.fillMaxWidth().clickable { close(); onNewFolder() }.padding(16.dp, 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(painterResource(R.drawable.plus), null, tint = MaterialTheme.colorScheme.primary)
                     Text("New folder", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.primary)
                 }
             }
             item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
             item {
-                NavigationDrawerItem({ Text("Trash") }, model.place == Place.Trash, { go(Place.Trash) }, icon = { Icon(Icons.Default.Delete, null) }, badge = { Text("${all.count { it.trashed != null }}") })
+                NavigationDrawerItem({ Text("Trash") }, model.place == Place.Trash, { go(Place.Trash) }, icon = { Icon(painterResource(R.drawable.trash), null) }, badge = { Text("${all.count { it.trashed != null }}") })
             }
-            item { NavigationDrawerItem({ Text("Settings") }, false, { close(); model.settings() }, icon = { Icon(Icons.Default.Settings, null) }) }
+            item { NavigationDrawerItem({ Text("Settings") }, false, { close(); model.settings() }, icon = { Icon(painterResource(R.drawable.settings), null) }) }
         }
     }
     rename?.let { f -> NameDialog("Rename folder", f.substringAfterLast('/'), "Rename", onDismiss = { rename = null }) { model.renameFolder(f, it) } }

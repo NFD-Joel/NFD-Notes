@@ -25,6 +25,8 @@ data class Note(
     /** Erinnerung. Ohne Wiederholung bleibt sie nach dem Termin stehen, bis sie erledigt ist. */
     val remind: Long? = null,
     val repeat: String = "",
+    /** Farbakzent, einer aus [COLORS] oder leer. */
+    val color: String = "",
 ) {
     val isEmpty get() = title.isBlank() && body.isBlank() && files.isEmpty()
 
@@ -51,6 +53,9 @@ fun wasRecording(n: Note): Boolean {
 
 /** Tondatei mit dem Namen, den die Aufnahme in der App hat. */
 fun namedSound(n: Note): Attachment? = n.files.firstOrNull()?.let { it.copy(name = cleanSegment(n.title).ifEmpty { "Recording" } + "." + it.file.substringAfterLast('.')) }
+
+/** Nur bekannte Farben aus einer Datei übernehmen. */
+fun cleanColor(name: String?) = name?.takeIf { it in COLORS }.orEmpty()
 
 /** Angepinnte zuerst, dann die zuletzt geänderten. */
 val NOTE_ORDER: Comparator<Note> = compareByDescending<Note> { it.pinned }.thenByDescending { it.modified }.thenBy { it.id }
@@ -89,6 +94,7 @@ fun toMarkdown(note: Note, depth: Int = 0, full: Boolean = false): String = buil
     }
     if (note.trashed != null || full) append("folder: ${quote(note.folder)}\n")
     if (full && note.recording) append("recording: true\n")
+    if (note.color.isNotEmpty()) append("color: ${note.color}\n")
     if (note.remind != null) append("remind: ${Instant.ofEpochMilli(note.remind)}\n")
     if (note.remind != null && note.repeat.isNotEmpty()) append("repeat: ${note.repeat}\n")
     append("---\n")
@@ -152,6 +158,7 @@ fun fromMarkdown(text: String, fileName: String, folder: String, fileTime: Long)
             folder = cleanFolder(if (own != null) head["folder"]?.let(::unquote) ?: folder else folder),
             pinned = head["pinned"] == "true", created = time(head["created"]) ?: modified, modified = modified, trashed = trashed,
             recording = own != null && head["recording"] == "true", remind = remind, repeat = if (remind != null) cleanRepeat(head["repeat"].orEmpty()) else "",
+            color = if (own != null) cleanColor(head["color"]) else "",
         ),
         refs,
     )

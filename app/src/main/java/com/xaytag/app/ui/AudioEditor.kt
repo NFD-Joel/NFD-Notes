@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.systemGestureExclusion
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -274,7 +271,7 @@ fun AudioEditor(model: NotesModel) {
         topBar = {
             TopAppBar(
                 title = { Text("Edit") },
-                navigationIcon = { IconButton(model::closeCutter) { Icon(Icons.Default.Close, "Close editor") } },
+                navigationIcon = { IconButton(model::closeCutter) { Icon(painterResource(R.drawable.close), "Close editor") } },
                 actions = {
                     IconButton(e::undo, enabled = e.canUndo) { Icon(painterResource(R.drawable.undo), "Undo") }
                     IconButton(e::redo, enabled = e.canRedo) { Icon(painterResource(R.drawable.redo), "Redo") }
@@ -305,8 +302,8 @@ fun AudioEditor(model: NotesModel) {
                 Nudge("End", e.end) { e.moveEnd(e.end + it) }
             }
             Spacer(Modifier.weight(0.3f))
-            FilledIconButton({ e.play() }, Modifier.size(76.dp)) {
-                if (playing) Icon(painterResource(R.drawable.pause), "Pause", Modifier.size(36.dp)) else Icon(Icons.Default.PlayArrow, "Play", Modifier.size(40.dp))
+            FilledIconButton({ e.play() }, Modifier.size(76.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(25.dp)) {
+                if (playing) Icon(painterResource(R.drawable.pause), "Pause", Modifier.size(36.dp)) else Icon(painterResource(R.drawable.play), "Play", Modifier.size(40.dp))
             }
             Spacer(Modifier.weight(0.3f))
             Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), Arrangement.spacedBy(12.dp)) {
@@ -422,8 +419,8 @@ private fun WaveEditor(e: AudioEdit, modifier: Modifier) {
         handle(e.start)
         handle(e.end)
         if (e.at >= e.from && e.at <= e.to) {
-            drawLine(Color(0xFFD92D20), Offset(x(e.at), 0f), Offset(x(e.at), size.height), 2 * density)
-            drawCircle(Color(0xFFD92D20), 5 * density, Offset(x(e.at), 5 * density))
+            drawLine(colors.error, Offset(x(e.at), 0f), Offset(x(e.at), size.height), 2 * density)
+            drawCircle(colors.error, 5 * density, Offset(x(e.at), 5 * density))
         }
     }
 }

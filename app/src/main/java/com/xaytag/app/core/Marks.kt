@@ -36,7 +36,7 @@ internal fun emptyPairs(text: String, c: Int): List<String> {
 private fun emptyWidth(text: String, c: Int) = emptyPairs(text, c).sumOf { it.length }
 
 /** Steht der Cursor vor einem Zeichen, das die Anzeige verändert? Nur dann muss sie bei jeder Bewegung neu berechnet werden. */
-fun cursorMatters(text: String, c: Int) = c in 0 until text.length && text[c] in "*~_"
+fun cursorMatters(text: String, c: Int) = c in 0 until text.length && text[c] in "*~_="
 
 fun Shown.looksAt(c: Int): Set<Look> = spans.filter { c in it.b..it.c }.flatMapTo(HashSet()) { it.looks }
 
@@ -197,6 +197,98 @@ private fun toggleMany(e: Edit, mark: String, look: Look): Edit {
     val all = used.isNotEmpty() && used.all(::marked)
     val out = lines.joinToString("\n") { l -> if (l !in used || (!all && marked(l))) l else toggleRange(Edit(l, rest(l), l.length), mark, mark.length, look).text }
     return Edit(e.text.replaceRange(from, to, out), from, from + out.length)
+}
+
+// ---- Textmarker
+
+/** Farben für Markierungen und Einträge, überall gleich benannt. Blau fehlt mit Absicht: Das heißt in den Apps "aktiv". */
+val COLORS = listOf("yellow", "orange", "red", "green", "teal", "violet")
+private val MARKERS = listOf(Look.YELLOW, Look.ORANGE, Look.RED, Look.GREEN, Look.TEAL, Look.VIOLET)
+fun markerLook(color: String?): Look = MARKERS[COLORS.indexOf(color).coerceAtLeast(0)]
+fun markerColor(looks: Collection<Look>): String? = MARKERS.indexOfFirst { it in looks }.takeIf { it >= 0 }?.let(COLORS::get)
+
+/** Gelb ist die übliche Schreibweise ==Text==. Andere Farben stehen dahinter als Kommentar, den andere Programme nicht anzeigen. */
+private fun closing(color: String) = if (color == "yellow") "==" else "==<!--$color-->"
+
+/** Markiert die Auswahl, ohne Auswahl das Wort am Cursor. [color] null nimmt die Markierung weg. */
+fun highlight(e: Edit, color: String?): Edit {
+    if (e.start < e.end && '\n' in e.text.substring(e.start, e.end).trim()) {
+        val from = e.text.lastIndexOf('\n', e.start - 1) + 1
+        val to = e.text.indexOf('\n', e.end).let { if (it < 0) e.text.length else it }
+        var at = from
+        val out = e.text.substring(from, to).split('\n').joinToString("\n") { l ->
+            val a = maxOf(e.start - at, MARKER.find(l)!!.value.length).coerceAtMost(l.length)
+            val b = (e.end - at).coerceIn(a, l.length)
+            at += l.length + 1
+            if (l.substring(a, b).isBlank()) l else highlight(Edit(l, a, b), color).text
+        }
+        return Edit(e.text.substring(0, from) + out + e.text.substring(to), from, from + out.length)
+    }
+    // Leerzeichen am Ende eines Formats erst hinausschieben, sonst ist es danach nicht mehr gültig.
+    if (e.start == e.end && e.start > 0 && emptyWidth(e.text, e.start) == 0 && e.text[e.start - 1].isWhitespace()) {
+        val before = show(e.text, e.start)
+        before.endingAt(e.start)?.let { sp ->
+            val from = maxOf(spacesBefore(e.text, e.start), sp.b)
+            val out = highlight(Edit(leave(e.text, e.start, sp).text, from), color).text
+            return Edit(out, show(out).toSource(before.toVisible(e.start)))
+        }
+    }
+    if (e.start == e.end) emptyWidth(e.text, e.start).takeIf { it > 0 }?.let { return highlight(Edit(e.text.removeRange(e.start - it, e.start + it), e.start - it), color) }
+    val text = e.text
+    val s = show(text, if (e.start == e.end) e.start else -1)
+    if (s.fences.any { e.start >= it.first && e.start <= it.second }) return e
+    fun marker(x: Span) = x.looks.any { it in MARKERS }
+    var a = e.start
+    var b = e.end
+    if (a == b) {
+        val here = s.spans.lastOrNull { marker(it) && a in it.b..it.c }
+        if (here != null) {
+            a = here.b
+            b = here.c
+        } else {
+            while (a > 0 && word(text[a - 1])) a--
+            while (b < text.length && word(text[b])) b++
+        }
+    }
+    while (a < b) a = s.hidden.firstOrNull { a >= it.first && a < it.second }?.second ?: if (text[a].isWhitespace()) a + 1 else break
+    while (b > a) b = s.hidden.firstOrNull { b > it.first && b <= it.second }?.first ?: if (text[b - 1].isWhitespace()) b - 1 else break
+    if (a >= b) return e
+    // Andere Formate, die nur halb in der Auswahl liegen, kommen ganz hinein.
+    var again = true
+    while (again) {
+        again = false
+        for (x in s.spans) {
+            if (a >= x.d || b <= x.a || (a <= x.a && b >= x.d)) continue
+            val inside = a >= x.b && b <= x.c
+            val cuts = if (marker(x)) s.spans.any { it !== x && it.a >= x.b && it.d <= x.c && ((a > it.a && a < it.d) || (b > it.a && b < it.d)) }
+            else !inside || Look.CODE in x.looks || Look.LINK in x.looks
+            if (cuts) {
+                a = minOf(a, x.a)
+                b = maxOf(b, x.d)
+                again = true
+            }
+        }
+        if (word(text.getOrNull(a - 1)) && word(text.getOrNull(b)) && word(text[b - 1])) {
+            while (word(text.getOrNull(b))) b++
+            again = true
+        }
+    }
+    val touched = s.spans.filter { marker(it) && it.a < b && it.d > a }
+    val left = touched.firstOrNull { a > it.b && a < it.d }
+    val right = touched.firstOrNull { b < it.c && b > it.a }
+    fun piece(from: Int, to: Int, x: Span): String {
+        val t = text.substring(from, to)
+        if (t.isBlank()) return t
+        return t.takeWhile { it == ' ' } + "==" + t.trim() + closing(markerColor(x.looks)!!) + t.takeLastWhile { it == ' ' }
+    }
+    val head = text.substring(0, left?.a ?: touched.minOfOrNull { it.a }?.coerceAtMost(a) ?: a) + if (left != null) piece(left.b, a, left) else ""
+    val tail = (if (right != null) piece(b, right.c, right) else "") + text.substring(right?.d ?: touched.maxOfOrNull { it.d }?.coerceAtLeast(b) ?: b)
+    val old = touched.flatMap { listOf(it.a to it.b, it.c to it.d) }
+    val inner = StringBuilder()
+    for (i in a until b) if (old.none { i >= it.first && i < it.second }) inner.append(text[i])
+    val start = head.length + if (color != null) 2 else 0
+    val out = head + (if (color != null) "==$inner" + closing(color) else inner.toString()) + tail
+    return if (e.start == e.end) Edit(out, start + inner.length) else Edit(out, start, start + inner.length)
 }
 
 // ---- Tippen

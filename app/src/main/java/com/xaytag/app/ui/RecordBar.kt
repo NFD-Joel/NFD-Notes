@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,7 +82,7 @@ fun RecordBar(model: NotesModel, modifier: Modifier = Modifier) {
                         drawLine(line, Offset(x, (size.height - h) / 2), Offset(x, (size.height + h) / 2), 2.5.dp.toPx(), StrokeCap.Round)
                     }
                 }
-                IconButton({ discard = true }) { Icon(Icons.Default.Delete, "Discard recording") }
+                IconButton({ discard = true }) { Icon(painterResource(R.drawable.trash), "Discard recording") }
                 IconButton(r::pause) { Icon(painterResource(if (r.paused) R.drawable.mic else R.drawable.pause), if (r.paused) "Resume recording" else "Pause recording") }
                 FilledIconButton(r::stop) { Icon(painterResource(R.drawable.stop), "Stop and save") }
             }

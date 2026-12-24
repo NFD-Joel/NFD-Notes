@@ -11,9 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,37 +51,11 @@ import kotlinx.coroutines.launch
 fun LockedScreen(model: NotesModel, note: Note) {
     // Fragt einmal von selbst. Nach einem Abbruch nur noch über den Knopf, sonst käme die Abfrage endlos wieder.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.askOnce(note.id) }
-    Scaffold(topBar = { TopAppBar(title = {}, navigationIcon = { IconButton(model::leaveLocked) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { insets ->
+    Scaffold(topBar = { TopAppBar(title = {}, navigationIcon = { IconButton(model::leaveLocked) { Icon(painterResource(R.drawable.back), "Back") } }) }) { insets ->
         Column(Modifier.padding(insets).fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
             Icon(painterResource(R.drawable.lock), null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
             Text(note.publicTitle, Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Button({ model.asking = {} }, Modifier.padding(top = 24.dp)) { Text("Unlock") }
-        }
-    }
-}
-
-/** Gesperrter Eintrag in der Liste: nur Titel, Datum und Erinnerung. */
-@Composable
-fun LockedRow(note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (selected) colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface) else colors.surfaceContainerLow, RoundedCornerShape(14.dp))
-            .selectable(onClick, onSelect).padding(16.dp, 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.lock), "Locked", Modifier.size(24.dp), tint = colors.primary)
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(note.publicTitle, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (note.pinned) Icon(painterResource(R.drawable.pin), "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.primary)
-                if (selected) Icon(Icons.Default.CheckCircle, "Selected", Modifier.padding(start = 8.dp).size(20.dp), tint = colors.primary)
-            }
-            Text(
-                listOfNotNull(if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified), if (note.recording) "Recording" else null, note.folder.takeIf { showFolder && it.isNotEmpty() }).joinToString(" · "),
-                Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline,
-            )
-            if (!trash) ReminderLine(note, Modifier.padding(top = 4.dp))
         }
     }
 }

@@ -10,13 +10,13 @@ import com.xaytag.app.core.decodeFiles
 import com.xaytag.app.core.encodeFiles
 import com.xaytag.app.core.wasRecording
 
-class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(context, name, null, 4) {
+class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(context, name, null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
                 "pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL, " +
                 "files TEXT NOT NULL DEFAULT '', recording INTEGER NOT NULL DEFAULT 0, " +
-                "locked INTEGER NOT NULL DEFAULT 0, remind INTEGER, repeat TEXT NOT NULL DEFAULT '')",
+                "locked INTEGER NOT NULL DEFAULT 0, remind INTEGER, repeat TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '')",
         )
         db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY)")
         // Merkt sich endgültig gelöschte Notizen, damit der spätere Abgleich sie nicht zurückholt.
@@ -34,6 +34,8 @@ class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(c
             db.execSQL("ALTER TABLE notes ADD COLUMN remind INTEGER")
             db.execSQL("ALTER TABLE notes ADD COLUMN repeat TEXT NOT NULL DEFAULT ''")
         }
+        // 5: Farbakzente
+        if (old < 5) db.execSQL("ALTER TABLE notes ADD COLUMN color TEXT NOT NULL DEFAULT ''")
         // 3: Aufnahmen sind keine Notizen mehr. Erst hier, denn zum Lesen müssen alle Spalten da sein.
         if (old < 3) {
             read(db).filter(::wasRecording).forEach { db.execSQL("UPDATE notes SET recording=1, rev=rev+1 WHERE id=?", arrayOf(it.id)) }
@@ -52,7 +54,7 @@ class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(c
             Note(
                 it.getString(i("id")), it.getString(i("title")), it.getString(i("body")), it.getString(i("folder")), it.getInt(i("pinned")) == 1,
                 it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")), decodeFiles(it.getString(i("files"))), it.getInt(i("recording")) == 1,
-                it.getInt(i("locked")) == 1, if (it.isNull(i("remind"))) null else it.getLong(i("remind")), it.getString(i("repeat")),
+                it.getInt(i("locked")) == 1, if (it.isNull(i("remind"))) null else it.getLong(i("remind")), it.getString(i("repeat")), it.getString(i("color")),
             )
         }.toList()
     }
@@ -64,7 +66,7 @@ class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(c
                 ContentValues().apply {
                     put("id", n.id); put("title", n.title); put("body", n.body); put("folder", n.folder); put("pinned", if (n.pinned) 1 else 0)
                     put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev); put("files", encodeFiles(n.files)); put("recording", if (n.recording) 1 else 0)
-                    put("locked", if (n.locked) 1 else 0); put("remind", n.remind); put("repeat", n.repeat)
+                    put("locked", if (n.locked) 1 else 0); put("remind", n.remind); put("repeat", n.repeat); put("color", n.color)
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )

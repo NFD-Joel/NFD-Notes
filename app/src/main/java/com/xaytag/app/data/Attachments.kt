@@ -73,6 +73,7 @@ class Attachments(private val context: Context) {
     fun clean(used: Set<String>) {
         val limit = System.currentTimeMillis() - 86_400_000L
         dir.listFiles()?.filter { it.name !in used && it.lastModified() < limit }?.forEach { it.delete() }
+        miniDir.listFiles()?.filter { it.name !in used && it.lastModified() < limit }?.forEach { it.delete() }
     }
 
     fun uri(a: Attachment): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file(a), a.name)
@@ -109,6 +110,25 @@ class Attachments(private val context: Context) {
     fun knownLength(a: Attachment) = lengths[a.file] ?: 0
     suspend fun length(a: Attachment): Int = lengths[a.file] ?: withContext(Dispatchers.IO) {
         runCatching { MediaMetadataRetriever().use { it.setDataSource(file(a).path); it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toInt() } }.getOrNull()?.also { lengths[a.file] = it } ?: 0
+    }
+
+    private val miniDir = File(context.filesDir, "minis").apply { mkdirs() }
+    private val minis = ConcurrentHashMap<String, ByteArray>()
+    fun knownMini(a: Attachment): ByteArray? = minis[a.file]
+
+    fun saveMini(a: Attachment, levels: ByteArray) {
+        val m = AudioFiles.shrink(levels) ?: return
+        minis[a.file] = m
+        runCatching { File(miniDir, a.file).writeBytes(m) }
+    }
+
+    /** Wellenform für die Liste. Lange Aufnahmen von anderswo bleiben ohne, das Berechnen würde zu lange dauern. */
+    suspend fun mini(a: Attachment): ByteArray? = minis[a.file] ?: withContext(Dispatchers.IO) {
+        val kept = File(miniDir, a.file)
+        if (kept.isFile) return@withContext kept.readBytes().takeIf { it.isNotEmpty() }?.also { minis[a.file] = it }
+        if (length(a) !in 500..300_000) return@withContext null
+        limit.withPermit { runCatching { AudioFiles.wave(context, file(a)) { true } }.getOrNull() }?.let { saveMini(a, it) }
+        minis[a.file]
     }
 
     // ---- Vorschaubilder

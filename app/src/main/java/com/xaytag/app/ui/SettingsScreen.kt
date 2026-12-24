@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,14 +20,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.xaytag.app.R
 import com.xaytag.app.BuildConfig
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,11 +54,18 @@ fun SettingsScreen(model: NotesModel) {
     Scaffold(topBar = {
         TopAppBar(
             title = { Text("Settings") },
-            navigationIcon = { IconButton(model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            navigationIcon = { IconButton(model::back) { Icon(painterResource(R.drawable.back), "Back") } },
         )
     }) { insets ->
         LazyColumn(Modifier.padding(insets).fillMaxSize()) {
             if (model.importing || notes.backingUp) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            item { Header("Appearance") }
+            item {
+                ListItem(
+                    { Text("Color accents") }, Modifier.toggleable(notes.accents, role = Role.Switch, onValueChange = notes::showAccents),
+                    supportingContent = { Text("Small colored squares in the lists. Turn off to keep everything grey. Marked text stays marked.") }, trailingContent = { Switch(notes.accents, null) },
+                )
+            }
             item { Header("Backup") }
             item {
                 val folder = notes.backupFolder

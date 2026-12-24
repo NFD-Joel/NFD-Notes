@@ -20,13 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +52,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -76,14 +74,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xaytag.app.R
-import com.xaytag.app.core.Note
+import com.xaytag.app.core.Attachment
 import com.xaytag.app.core.cleanFolder
 import com.xaytag.app.data.Sound
 import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 
 private val DIGITS = TextStyle(fontFeatureSettings = "tnum")
-private val RED = Color(0xFFD92D20)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,15 +94,15 @@ fun RecorderScreen(model: NotesModel) {
         topBar = {
             TopAppBar(
                 title = { Text(r.folder.substringAfterLast('/').ifEmpty { "New recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(model::leaveRecorder) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(model::leaveRecorder) { Icon(painterResource(R.drawable.back), "Back") } },
             )
         },
     ) { insets ->
         Column(Modifier.padding(insets).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(0.5f))
-            Text(clock(r.elapsed), style = MaterialTheme.typography.displayLarge.merge(DIGITS).copy(fontSize = 72.sp, lineHeight = 80.sp, fontWeight = FontWeight.Light))
+            Text(clock(r.elapsed), style = MaterialTheme.typography.displayLarge.merge(DIGITS).copy(fontSize = 72.sp, lineHeight = 80.sp, fontWeight = FontWeight.SemiBold))
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).background(if (r.paused) colors.outline else RED, CircleShape))
+                Box(Modifier.size(10.dp).background(if (r.paused) colors.outline else colors.error, CircleShape))
                 Text(if (r.paused) "Paused" else "Recording", Modifier.padding(start = 8.dp), color = colors.onSurfaceVariant)
             }
             Spacer(Modifier.weight(0.3f))
@@ -115,13 +112,13 @@ fun RecorderScreen(model: NotesModel) {
             }
             Spacer(Modifier.weight(0.3f))
             Row(Modifier.fillMaxWidth().padding(24.dp, 8.dp, 24.dp, 32.dp), Arrangement.SpaceEvenly, Alignment.Top) {
-                Labelled("Discard") { FilledTonalIconButton({ discard = true }, Modifier.size(64.dp)) { Icon(Icons.Default.Delete, "Discard recording", Modifier.size(28.dp)) } }
+                Labelled("Discard") { FilledTonalIconButton({ discard = true }, Modifier.size(64.dp), shape = RoundedCornerShape(21.dp)) { Icon(painterResource(R.drawable.trash), "Discard recording", Modifier.size(28.dp)) } }
                 Labelled(if (r.paused) "Resume" else "Pause") {
-                    FilledIconButton(r::pause, Modifier.size(88.dp), colors = IconButtonDefaults.filledIconButtonColors(RED, Color.White)) {
+                    FilledIconButton(r::pause, Modifier.size(88.dp), shape = RoundedCornerShape(29.dp), colors = IconButtonDefaults.filledIconButtonColors(colors.primaryContainer, colors.onPrimaryContainer)) {
                         Icon(painterResource(if (r.paused) R.drawable.mic else R.drawable.pause), if (r.paused) "Resume recording" else "Pause recording", Modifier.size(40.dp))
                     }
                 }
-                Labelled("Save") { FilledIconButton(r::stop, Modifier.size(64.dp)) { Icon(Icons.Default.Check, "Stop and save", Modifier.size(32.dp)) } }
+                Labelled("Save") { FilledTonalIconButton(r::stop, Modifier.size(64.dp), shape = RoundedCornerShape(21.dp)) { Icon(painterResource(R.drawable.check), "Stop and save", Modifier.size(32.dp)) } }
             }
         }
     }
@@ -139,6 +136,7 @@ private fun Labelled(text: String, button: @Composable () -> Unit) = Column(hori
 private fun Wave(levels: List<Float>, paused: Boolean, modifier: Modifier) {
     val bar = if (paused) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
     val rest = MaterialTheme.colorScheme.outlineVariant
+    val now = MaterialTheme.colorScheme.error
     Canvas(modifier) {
         val step = 6.dp.toPx()
         val middle = size.width / 2
@@ -149,16 +147,16 @@ private fun Wave(levels: List<Float>, paused: Boolean, modifier: Modifier) {
             val x = middle - (i + 1) * step
             drawLine(bar, Offset(x, y - h / 2), Offset(x, y + h / 2), 3.dp.toPx(), StrokeCap.Round)
         }
-        drawLine(RED, Offset(middle, 0f), Offset(middle, size.height), 2.dp.toPx(), StrokeCap.Round)
-        drawCircle(RED, 5.dp.toPx(), Offset(middle, 5.dp.toPx()))
+        drawLine(now, Offset(middle, 0f), Offset(middle, size.height), 2.dp.toPx(), StrokeCap.Round)
+        drawCircle(now, 5.dp.toPx(), Offset(middle, 5.dp.toPx()))
     }
 }
 
-/** Stelle in Millisekunden, solange [note] spielt oder angehalten ist, sonst 0. */
+/** Stelle in Millisekunden, solange diese Aufnahme spielt oder angehalten ist, sonst 0. */
 @Composable
-private fun position(note: Note): Pair<Int, (Int) -> Unit> {
-    val mine = Sound.current == note.files.firstOrNull()?.file
-    var at by remember(note.id) { mutableIntStateOf(0) }
+private fun position(file: Attachment): Pair<Int, (Int) -> Unit> {
+    val mine = Sound.current == file.file
+    var at by remember(file) { mutableIntStateOf(0) }
     LaunchedEffect(mine) {
         at = 0
         while (mine) {
@@ -170,10 +168,18 @@ private fun position(note: Note): Pair<Int, (Int) -> Unit> {
 }
 
 @Composable
-private fun length(model: NotesModel, note: Note): Int {
-    val a = note.files.firstOrNull() ?: return 0
+fun soundPosition(file: Attachment): Int = position(file).first
+
+@Composable
+fun soundLength(model: NotesModel, a: Attachment): Int {
     val ms by produceState(model.store.knownLength(a), a) { value = model.store.length(a) }
     return ms
+}
+
+@Composable
+fun mini(model: NotesModel, a: Attachment): ByteArray? {
+    val wave by produceState(model.store.knownMini(a), a) { value = model.store.mini(a) }
+    return wave
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -185,10 +191,12 @@ fun PlayerScreen(model: NotesModel) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
     var move by remember { mutableStateOf(false) }
+    var paint by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf(false) }
     val mine = Sound.current == file.file
-    val length = length(model, note)
-    val (at, setAt) = position(note)
+    val length = soundLength(model, file)
+    val wave = mini(model, file)
+    val (at, setAt) = position(file)
     fun toggle() {
         if (!Sound.toggle(context, model.store.file(file))) model.message = Message("This recording can't be played")
     }
@@ -200,15 +208,16 @@ fun PlayerScreen(model: NotesModel) {
         topBar = {
             TopAppBar(
                 title = { Text(note.folder.substringAfterLast('/').ifEmpty { "Recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(model::back) { Icon(painterResource(R.drawable.back), "Back") } },
                 actions = {
                     ReminderButton(model, note)
                     if (model.canCut(file)) TextButton({ model.cut(note.id, file) }) { Text("Edit") }
                     Box {
-                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                        IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("Rename") }, { menu = false; model.renaming = note.id })
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
+                            if (model.notes.accents) DropdownMenuItem({ Text("Color") }, { menu = false; paint = true })
                             DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
                             DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
                             DropdownMenuItem({ Text("Share") }, { menu = false; share(context, model.store, listOf(note)) })
@@ -220,13 +229,17 @@ fun PlayerScreen(model: NotesModel) {
         },
     ) { insets ->
         Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.weight(0.6f))
-            Box(Modifier.size(112.dp).background(colors.surfaceContainerHigh, CircleShape), Alignment.Center) { Icon(painterResource(R.drawable.mic), null, Modifier.size(52.dp), tint = colors.primary) }
+            Spacer(Modifier.weight(0.2f))
             NameField(note.id, note.title) { model.rename(note.id, it) }
             Text(DateUtils.formatDateTime(context, note.created, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR), Modifier.padding(top = 6.dp), color = colors.onSurfaceVariant)
             ReminderLine(note, Modifier.padding(top = 8.dp))
-            Spacer(Modifier.weight(1f))
-            Text(clock(at.toLong()), style = MaterialTheme.typography.displayMedium.merge(DIGITS).copy(fontWeight = FontWeight.Light))
+            Spacer(Modifier.weight(0.5f))
+            Box(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, RoundedCornerShape(22.dp)).padding(20.dp, 28.dp).height(120.dp), Alignment.Center) {
+                if (wave != null) Waveform(wave, if (length > 0) at.toFloat() / length else 0f, Modifier.fillMaxSize())
+                else Icon(painterResource(R.drawable.mic), null, Modifier.size(52.dp), tint = colors.onSurfaceVariant)
+            }
+            Spacer(Modifier.weight(0.5f))
+            Text(clock(at.toLong()), style = MaterialTheme.typography.displayMedium.merge(DIGITS).copy(fontWeight = FontWeight.SemiBold))
             Slider(if (length > 0) (at.toFloat() / length).coerceIn(0f, 1f) else 0f, { seek((it * length).toInt()) }, Modifier.padding(top = 12.dp), enabled = length > 0)
             Row(Modifier.fillMaxWidth()) {
                 Text(clock(at.toLong()), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.merge(DIGITS), color = colors.onSurfaceVariant)
@@ -234,8 +247,8 @@ fun PlayerScreen(model: NotesModel) {
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 TextButton({ seek(at - 10_000) }) { Text("−10 s", fontSize = 18.sp) }
-                FilledIconButton(::toggle, Modifier.size(84.dp)) {
-                    if (mine && Sound.playing) Icon(painterResource(R.drawable.pause), "Pause", Modifier.size(40.dp)) else Icon(Icons.Default.PlayArrow, "Play", Modifier.size(44.dp))
+                FilledIconButton(::toggle, Modifier.size(84.dp), shape = RoundedCornerShape(28.dp), colors = IconButtonDefaults.filledIconButtonColors(colors.primaryContainer, colors.onPrimaryContainer)) {
+                    if (mine && Sound.playing) Icon(painterResource(R.drawable.pause), "Pause", Modifier.size(40.dp)) else Icon(painterResource(R.drawable.play), "Play", Modifier.size(44.dp))
                 }
                 TextButton({ seek(at + 10_000) }) { Text("+10 s", fontSize = 18.sp) }
             }
@@ -243,6 +256,7 @@ fun PlayerScreen(model: NotesModel) {
             Spacer(Modifier.weight(0.4f))
         }
     }
+    if (paint) ColorDialog(note.color, { paint = false }) { model.paint(setOf(note.id), it) }
     if (move) FolderDialog(model.notes.folders, { move = false }, { newFolder = true }) { model.move(setOf(note.id), it) }
     if (newFolder) NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = false }) { model.move(setOf(note.id), cleanFolder(it)) }
 }
@@ -275,48 +289,15 @@ private fun NameField(id: String, title: String, save: (String) -> Unit) {
     DisposableEffect(Unit) { onDispose { finish() } }
     BasicTextField(
         now, { text = it.copy(text = it.text.replace("\n", " ")) },
-        Modifier.padding(top = 20.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(10.dp)).padding(12.dp, 6.dp).focusRequester(focus).onFocusChanged {
+        Modifier.padding(top = 20.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(10.dp)).padding(12.dp, 6.dp).focusRequester(focus).onPreviewKeyEvent {
+            // Enter einer echten Tastatur: Sonst landet das Loslassen auf dem Zurück-Knopf und schließt die Aufnahme.
+            if (it.key != Key.Enter && it.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+            if (it.type == KeyEventType.KeyUp) finish()
+            true
+        }.onFocusChanged {
             if (it.isFocused) had = true else if (had) finish()
         },
         textStyle = style, singleLine = true, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { finish() }),
     )
-}
-
-/** Aufnahme in der Liste: vorn abspielen, sonst den Player öffnen. */
-@Composable
-fun RecordingRow(model: NotesModel, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
-    val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
-    val file = note.files.firstOrNull() ?: return
-    val length = length(model, note)
-    val mine = Sound.current == file.file
-    val (at, _) = position(note)
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (selected) colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface) else colors.surfaceContainerLow, RoundedCornerShape(14.dp))
-            .selectable(onClick, onSelect).padding(12.dp, 10.dp, 16.dp, 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (trash || model.selection.isNotEmpty()) Box(Modifier.size(48.dp), Alignment.Center) { Icon(painterResource(R.drawable.mic), null, tint = colors.primary) }
-        else FilledTonalIconButton({ if (!Sound.toggle(context, model.store.file(file))) model.message = Message("This recording can't be played") }, Modifier.size(48.dp)) {
-            if (mine && Sound.playing) Icon(painterResource(R.drawable.pause), "Pause ${note.title}") else Icon(Icons.Default.PlayArrow, "Play ${note.title}")
-        }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(note.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (note.pinned) Icon(painterResource(R.drawable.pin), "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.primary)
-                if (selected) Icon(Icons.Default.CheckCircle, "Selected", Modifier.padding(start = 8.dp).size(20.dp), tint = colors.primary)
-            }
-            if (mine && length > 0) LinearProgressIndicator({ (at.toFloat() / length).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp))
-            Text(
-                listOfNotNull(
-                    if (mine) "${clock(at.toLong())} / ${clock(length.toLong())}" else clock(length.toLong()),
-                    if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified), note.folder.takeIf { showFolder && it.isNotEmpty() },
-                ).joinToString(" · "),
-                Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline,
-            )
-            if (!trash) ReminderLine(note, Modifier.padding(top = 4.dp))
-        }
-    }
 }

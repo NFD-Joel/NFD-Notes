@@ -37,13 +37,13 @@ internal data class Listed(val path: String, val note: Note)
 
 internal fun writeIndex(list: List<Listed>): String = list.sortedBy { it.path }.joinToString("") { (path, n) ->
     fun c(s: String) = s.replace(Regex("[\\t\\r\\n]"), " ")
-    listOf(path, n.id, c(n.title), n.folder, n.created, n.modified, n.trashed ?: "", if (n.pinned) 1 else 0, n.files.first().file, c(n.files.first().name), n.remind ?: "", n.repeat).joinToString("\t") + "\n"
+    listOf(path, n.id, c(n.title), n.folder, n.created, n.modified, n.trashed ?: "", if (n.pinned) 1 else 0, n.files.first().file, c(n.files.first().name), n.remind ?: "", n.repeat, n.color).joinToString("\t") + "\n"
 }
 
 internal fun readIndex(text: String): List<Listed> = text.split('\n').mapNotNull { l ->
     val p = l.split('\t')
-    if (p.size != 10 && p.size != 12 || runCatching { java.util.UUID.fromString(p[1]) }.isFailure || '/' in p[8] || p[8].isBlank() || p[8].startsWith(".")) return@mapNotNull null
-    Listed(p[0], Note(p[1], p[2], "", cleanFolder(p[3]), p[7] == "1", p[4].toLongOrNull() ?: return@mapNotNull null, p[5].toLongOrNull() ?: return@mapNotNull null, p[6].toLongOrNull(), files = listOf(Attachment(p[8], p[9])), recording = true, remind = p.getOrNull(10)?.toLongOrNull(), repeat = cleanRepeat(p.getOrNull(11).orEmpty())))
+    if (p.size !in setOf(10, 12, 13) || runCatching { java.util.UUID.fromString(p[1]) }.isFailure || '/' in p[8] || p[8].isBlank() || p[8].startsWith(".")) return@mapNotNull null
+    Listed(p[0], Note(p[1], p[2], "", cleanFolder(p[3]), p[7] == "1", p[4].toLongOrNull() ?: return@mapNotNull null, p[5].toLongOrNull() ?: return@mapNotNull null, p[6].toLongOrNull(), files = listOf(Attachment(p[8], p[9])), recording = true, remind = p.getOrNull(10)?.toLongOrNull(), repeat = cleanRepeat(p.getOrNull(11).orEmpty()), color = cleanColor(p.getOrNull(12))))
 }
 
 object Backup {

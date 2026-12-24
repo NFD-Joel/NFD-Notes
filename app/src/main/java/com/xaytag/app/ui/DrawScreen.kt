@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -81,7 +79,7 @@ fun DrawScreen(model: NotesModel) {
         topBar = {
             TopAppBar(
                 title = { Text("Drawing") },
-                navigationIcon = { IconButton(model::closeDrawing) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(model::closeDrawing) { Icon(painterResource(R.drawable.back), "Back") } },
                 actions = {
                     IconButton(model::undoStroke, enabled = model.canUndoStroke) { Icon(painterResource(R.drawable.undo), "Undo") }
                     IconButton(model::redoStroke, enabled = model.canRedoStroke) { Icon(painterResource(R.drawable.redo), "Redo") }

@@ -85,6 +85,14 @@ object AudioFiles {
         return wave
     }
 
+    /** Kleine Fassung für die Liste, nur ein paar Balken. */
+    const val MINI = 48
+
+    fun shrink(levels: ByteArray): ByteArray? = if (levels.size < MINI / 4) null else ByteArray(MINI) { i ->
+        val from = levels.size * i / MINI
+        (from until maxOf(from + 1, levels.size * (i + 1) / MINI)).maxOf { levels[it].toInt() and 0xFF }.toByte()
+    }
+
     private fun decode(file: File, progress: (Float) -> Boolean): ByteArray? {
         val source = open(file)
         var codec: MediaCodec? = null
