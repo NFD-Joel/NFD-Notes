@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomAppBar
@@ -61,7 +60,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -86,7 +84,8 @@ import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.checkCount
 import com.xaytag.app.data.Attachments
-import com.xaytag.app.data.Sound
+import com.xaytag.app.core.namedSound
+import com.xaytag.app.data.noun
 import com.xaytag.app.data.plural
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -99,7 +98,7 @@ fun Root(model: NotesModel) {
             model.message = null
             snackbar.currentSnackbarData?.dismiss()
             launch {
-                val r = snackbar.showSnackbar(m.text, if (m.undo != null) "Undo" else null, duration = if (m.undo != null) SnackbarDuration.Long else SnackbarDuration.Short)
+                val r = snackbar.showSnackbar(m.text, if (m.undo != null) m.action else null, duration = if (m.undo != null) SnackbarDuration.Long else SnackbarDuration.Short)
                 if (r == SnackbarResult.ActionPerformed) m.undo?.invoke()
             }
         }
@@ -116,6 +115,12 @@ fun Root(model: NotesModel) {
             model.recorder.message = null
         }
     }
+    LaunchedEffect(model.recorder.lastSaved) {
+        model.recorder.lastSaved?.let { id ->
+            model.recorder.lastSaved = null
+            model.message = Message("Recording saved", "Rename") { model.renaming = id }
+        }
+    }
     BackHandler(model.canGoBack) { model.back() }
     Box(Modifier.fillMaxSize()) {
         when (model.screen) {
@@ -123,10 +128,13 @@ fun Root(model: NotesModel) {
             Screen.EDITOR -> EditorScreen(model)
             Screen.SETTINGS -> SettingsScreen(model)
             Screen.DRAWING -> DrawScreen(model)
+            Screen.RECORDER -> RecorderScreen(model)
+            Screen.PLAYER -> PlayerScreen(model)
         }
         model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 96.dp))
     }
+    model.renaming?.let { id -> NameDialog("Rename recording", model.notes[id]?.title.orEmpty(), "Rename", onDismiss = { model.renaming = null }) { model.rename(id, it) } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -192,7 +200,7 @@ private fun ListScreen(model: NotesModel) {
                             model.searching -> if (model.query.isBlank()) "Search all notes." else "Nothing found."
                             trash -> "The trash is empty."
                             place == Place.Recordings -> "No recordings yet. Tap the microphone to start one."
-                            else -> "No notes yet. Tap + to write one."
+                            else -> "Nothing here yet. Tap + to write a note or the microphone to record."
                         },
                     )
                     else -> {
@@ -204,11 +212,14 @@ private fun ListScreen(model: NotesModel) {
                             model.listState, contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 160.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(list, key = { it.id }) { note ->
-                                NoteRow(model, note, note.id in selected, place !is Place.Folder || model.searching, trash, {
+                                val click = {
                                     if (selected.isNotEmpty()) model.toggle(note.id)
-                                    else if (trash) model.message = Message("Restore this note to open it") { model.restore(setOf(note.id)) }.copy(text = "This note is in the trash")
+                                    else if (trash) model.message = Message("This ${noun(listOf(note))} is in the trash", "Restore") { model.restore(setOf(note.id)) }
                                     else model.open(note.id)
-                                }) { model.toggle(note.id) }
+                                }
+                                val showFolder = place !is Place.Folder || model.searching
+                                if (note.recording) RecordingRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
+                                else NoteRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
                             }
                         }
                     }
@@ -222,7 +233,7 @@ private fun ListScreen(model: NotesModel) {
         NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = null }) { then(it) }
     }
     erase?.let { ids ->
-        ConfirmDialog("Delete forever?", "${plural(ids.size, "note")}. This can't be undone, and the backup copy is deleted too.", "Delete", true, { erase = null }) { model.erase(ids) }
+        ConfirmDialog("Delete forever?", "${model.countOf(ids)}. This can't be undone, and the backup copy is deleted too.", "Delete", true, { erase = null }) { model.erase(ids) }
     }
 }
 
@@ -286,10 +297,11 @@ private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, on
     }
 }
 
-fun share(context: android.content.Context, store: Attachments, notes: List<Note>) {
+fun share(context: android.content.Context, store: Attachments, items: List<Note>) {
+    val notes = items.filterNot { it.recording }
     val text = notes.joinToString("\n\n---\n\n") { n -> listOf(n.title, n.body).filter { it.isNotBlank() }.joinToString("\n\n") }
     if (text.length > 200_000) return android.widget.Toast.makeText(context, "That's too much text to share at once", android.widget.Toast.LENGTH_LONG).show()
-    val files = notes.flatMap { it.files }.filter { store.file(it).isFile }.take(100)
+    val files = items.flatMap { if (it.recording) listOfNotNull(namedSound(it)) else it.files }.filter { store.file(it).isFile }.take(100)
     context.startActivity(store.shareIntent(files, text, notes.singleOrNull()?.title))
 }
 
@@ -297,9 +309,6 @@ fun share(context: android.content.Context, store: Attachments, notes: List<Note
 private fun NoteRow(model: NotesModel, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val store = model.store
-    val sounds = remember(note.files) { note.files.filter { it.kind == FileKind.AUDIO } }
-    val length by produceState(sounds.sumOf { store.knownLength(it) }, sounds) { value = sounds.sumOf { store.length(it) } }
-    val others = note.files.size - sounds.size
     val (heading, preview, checks) = remember(note) { Triple(note.heading, note.preview, checkCount(note.body)) }
     val picture = note.files.firstOrNull { it.kind == FileKind.IMAGE || it.kind == FileKind.DRAWING || it.kind == FileKind.VIDEO }
     Row(
@@ -319,16 +328,9 @@ private fun NoteRow(model: NotesModel, note: Note, selected: Boolean, showFolder
             if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified),
             note.folder.takeIf { showFolder && it.isNotEmpty() }, checks.takeIf { it.second > 0 }?.let { "${it.first}/${it.second} done" },
             if (model.recorder.noteId == note.id) "recording" else null,
-            length.takeIf { it > 0 }?.let { clock(it.toLong()) }, others.takeIf { it > 0 }?.let { plural(it, "attachment") },
+            note.files.size.takeIf { it > 0 }?.let { plural(it, "attachment") },
         ).joinToString(" · ")
         Text(info, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline)
-      }
-      sounds.firstOrNull()?.takeIf { !trash && model.selection.isEmpty() }?.let { a ->
-        val context = LocalContext.current
-        val playing = Sound.current == a.file && Sound.playing
-        IconButton({ if (!Sound.toggle(context, store.file(a))) model.message = Message("This recording can't be played") }) {
-            if (playing) Icon(painterResource(R.drawable.pause), "Pause $heading", tint = colors.primary) else Icon(Icons.Default.PlayArrow, "Play $heading", tint = colors.primary)
-        }
       }
       if (picture != null) {
         val image by preview(store, picture, 300)
@@ -361,7 +363,7 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
         LazyColumn(contentPadding = PaddingValues(12.dp)) {
             item { Text("NFD Notes", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge) }
             item { Entry("All notes", R.drawable.note, 0, all.count { it.trashed == null }, model.place == Place.All) { go(Place.All) } }
-            item { Entry("Recordings", R.drawable.mic, 0, all.count { n -> n.trashed == null && n.files.any { it.kind == FileKind.AUDIO } }, model.place == Place.Recordings) { go(Place.Recordings) } }
+            item { Entry("Recordings", R.drawable.mic, 0, all.count { n -> n.trashed == null && n.recording }, model.place == Place.Recordings) { go(Place.Recordings) } }
             items(model.notes.folders, key = { it }) { f ->
                 var menu by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {

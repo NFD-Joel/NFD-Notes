@@ -23,9 +23,28 @@ data class Saved(val path: String, val rev: Long)
 
 const val TRASH_FOLDER = "Trash"
 private const val FILE_KEY = "file:"
+private const val INDEX_KEY = "index:recordings"
+private val INDEX = listOf(ATTACHMENTS, "recordings.tsv")
 const val MAX_IMPORT = 1_000_000
 
 private fun fileBase(note: Note) = cleanSegment(note.heading).take(60).trim().trim('.').ifEmpty { "Untitled" }
+
+/**
+ * Aufnahmen liegen in der Sicherung als normale Tondateien in ihrem Ordner. Was nicht in den Dateinamen passt,
+ * steht in einer kleinen Liste daneben.
+ */
+internal data class Listed(val path: String, val note: Note)
+
+internal fun writeIndex(list: List<Listed>): String = list.sortedBy { it.path }.joinToString("") { (path, n) ->
+    fun c(s: String) = s.replace(Regex("[\\t\\r\\n]"), " ")
+    listOf(path, n.id, c(n.title), n.folder, n.created, n.modified, n.trashed ?: "", if (n.pinned) 1 else 0, n.files.first().file, c(n.files.first().name)).joinToString("\t") + "\n"
+}
+
+internal fun readIndex(text: String): List<Listed> = text.split('\n').mapNotNull { l ->
+    val p = l.split('\t')
+    if (p.size != 10 || runCatching { java.util.UUID.fromString(p[1]) }.isFailure || '/' in p[8] || p[8].isBlank() || p[8].startsWith(".")) return@mapNotNull null
+    Listed(p[0], Note(p[1], p[2], "", cleanFolder(p[3]), p[7] == "1", p[4].toLongOrNull() ?: return@mapNotNull null, p[5].toLongOrNull() ?: return@mapNotNull null, p[6].toLongOrNull(), files = listOf(Attachment(p[8], p[9])), recording = true))
+}
 
 object Backup {
     /**
@@ -35,18 +54,26 @@ object Backup {
     fun run(tree: FileTree, notes: List<Note>, saved: Map<String, Saved>, local: (String) -> File, keep: (String, Saved?) -> Unit): Int {
         var changes = 0
         val taken = HashMap<String, String>()
-        saved.filterKeys { !it.startsWith(FILE_KEY) }.forEach { (id, s) -> taken[s.path.lowercase()] = id }
+        fun isItem(key: String) = !key.startsWith(FILE_KEY) && key != INDEX_KEY
+        val places = HashMap<String, String>()
+        saved.filterKeys(::isItem).forEach { (id, s) -> places[id] = s.path }
+        saved.filterKeys(::isItem).forEach { (id, s) -> taken[s.path.lowercase()] = id }
         val listings = HashMap<List<String>, MutableSet<String>>()
         fun names(dir: List<String>) = listings.getOrPut(dir) { tree.list(dir).mapTo(HashSet()) { it.name.lowercase() } }
-        fun isOurs(path: List<String>, id: String) = runCatching {
+        val index by lazy {
+            if (INDEX.last() in names(listOf(ATTACHMENTS))) runCatching { readIndex(String(tree.read(INDEX), Charsets.UTF_8)).associate { it.path to it.note.id } }.getOrDefault(emptyMap()) else emptyMap()
+        }
+        fun isOurs(path: List<String>, id: String) = if (!path.last().endsWith(".md")) index[path.joinToString("/")] == id else runCatching {
             fromMarkdown(String(tree.read(path), Charsets.UTF_8), path.last(), "", 0).id == id
         }.getOrDefault(false)
 
         val copied = HashSet<String>()
         for (note in notes) {
             if (note.isEmpty) continue
+            val sound = if (note.recording) note.files.firstOrNull()?.let { local(it.file) } ?: continue else null
+            val ext = if (note.recording) note.files[0].file.substringAfterLast('.') else "md"
             // Anhänge zuerst, damit kein Link ins Leere zeigt.
-            for (a in note.files) {
+            if (sound == null) for (a in note.files) {
                 if (!copied.add(a.file)) continue
                 val there = FILE_KEY + a.file in saved && a.file.lowercase() in names(listOf(ATTACHMENTS))
                 val source = local(a.file)
@@ -57,18 +84,19 @@ object Backup {
                 keep(FILE_KEY + a.file, Saved(path.joinToString("/"), 1))
                 changes++
             }
-            val old = saved[note.id]
+            // Nach einer Neuinstallation weiß nur noch die Liste, welche Tondatei wem gehört.
+            val old = saved[note.id] ?: index.entries.firstOrNull { sound != null && it.value == note.id }?.let { Saved(it.key, -1) }
             val dir = if (note.trashed != null) listOf(TRASH_FOLDER) else note.folder.split('/').filter { it.isNotEmpty() }
             val base = fileBase(note)
             val oldPath = old?.path?.split('/')
             val stays = oldPath != null && oldPath.dropLast(1) == dir &&
-                Regex(Regex.escape(base) + "( \\(\\d+\\))?\\.md").matches(oldPath.last()) && oldPath.last().lowercase() in names(dir)
+                Regex(Regex.escape(base) + "( \\(\\d+\\))?\\." + ext).matches(oldPath.last()) && oldPath.last().lowercase() in names(dir)
             if (stays && old.rev == note.rev) continue
             val path = if (stays) oldPath else {
                 var n = 0
                 var candidate: List<String>
                 while (true) {
-                    candidate = dir + (if (n == 0) "$base.md" else "$base ($n).md")
+                    candidate = dir + (if (n == 0) "$base.$ext" else "$base ($n).$ext")
                     val owner = taken[candidate.joinToString("/").lowercase()]
                     val exists = candidate.last().lowercase() in names(dir)
                     if (owner == note.id || (owner == null && (!exists || isOurs(candidate, note.id)))) break
@@ -76,10 +104,15 @@ object Backup {
                 }
                 candidate
             }
-            tree.write(path, toMarkdown(note, path.size - 1).toByteArray())
+            if (sound == null) tree.write(path, toMarkdown(note, path.size - 1).toByteArray())
+            else if (!stays) {
+                if (!sound.isFile) continue
+                tree.put(path, sound)
+            }
             names(dir) += path.last().lowercase()
             val key = path.joinToString("/")
             taken[key.lowercase()] = note.id
+            places[note.id] = key
             keep(note.id, Saved(key, note.rev))
             changes++
             // Erst die neue Datei schreiben, dann die alte entfernen.
@@ -91,12 +124,21 @@ object Backup {
         }
         // Endgültig gelöschte Notizen verschwinden auch aus der Sicherung.
         val alive = notes.filterNot { it.isEmpty }.mapTo(HashSet()) { it.id }
-        saved.filterKeys { it !in alive && !it.startsWith(FILE_KEY) }.forEach { (id, s) ->
+        saved.filterKeys { it !in alive && isItem(it) }.forEach { (id, s) ->
             removeOwn(tree, s.path.split('/'), id)
             keep(id, null)
             changes++
         }
-        val used = notes.flatMapTo(HashSet()) { n -> n.files.map { it.file } }
+        val list = writeIndex(notes.filter { it.recording && it.files.isNotEmpty() }.mapNotNull { n -> places[n.id]?.takeIf { !it.endsWith(".md") }?.let { Listed(it, n) } })
+        val before = saved[INDEX_KEY]
+        if (list.isNotEmpty() || before != null) {
+            val rev = list.hashCode().toLong()
+            if (before?.rev != rev || INDEX.last() !in names(listOf(ATTACHMENTS))) {
+                tree.write(INDEX, list.toByteArray())
+                keep(INDEX_KEY, Saved(INDEX.joinToString("/"), rev))
+            }
+        }
+        val used = notes.filterNot { it.recording }.flatMapTo(HashSet()) { n -> n.files.map { it.file } }
         saved.keys.filter { it.startsWith(FILE_KEY) && it.removePrefix(FILE_KEY) !in used }.forEach { key ->
             val name = key.removePrefix(FILE_KEY)
             if (name.lowercase() in names(listOf(ATTACHMENTS))) tree.delete(listOf(ATTACHMENTS, name))
@@ -109,12 +151,13 @@ object Backup {
     private fun removeOwn(tree: FileTree, path: List<String>, id: String) {
         val name = path.last()
         if (tree.list(path.dropLast(1)).none { !it.isDir && it.name.equals(name, true) }) return
-        val own = runCatching { fromMarkdown(String(tree.read(path), Charsets.UTF_8), name, "", 0).id == id }.getOrDefault(false)
+        // Tondateien tragen keine ID in sich. Hier stehen nur Pfade, die diese App selbst geschrieben hat.
+        val own = !name.endsWith(".md") || runCatching { fromMarkdown(String(tree.read(path), Charsets.UTF_8), name, "", 0).id == id }.getOrDefault(false)
         if (own) tree.delete(path)
     }
 
     /** [files]: alle anderen Dateien, nach Pfad, für Bilder in fremden Notizen. */
-    data class Found(val notes: List<Parsed>, val folders: List<String>, val skipped: Int, val files: List<List<String>> = emptyList())
+    data class Found(val notes: List<Parsed>, val folders: List<String>, val skipped: Int, val files: List<List<String>> = emptyList(), val sounds: Map<String, List<String>> = emptyMap())
 
     /** Liest einen Ordner mit allen Unterordnern. Versteckte Ordner bleiben außen vor. */
     fun read(tree: FileTree): Found {
@@ -143,7 +186,23 @@ object Backup {
             }
         }
         walk(emptyList(), 0)
-        return Found(out, folders.distinct(), skipped, files)
+        val sounds = HashMap<String, List<String>>()
+        if (INDEX in files) {
+            val left = files.filter { it.first() != ATTACHMENTS && Attachment(it.last(), "").kind == FileKind.AUDIO }.associateBy { it.joinToString("/").lowercase() }.toMutableMap()
+            fun add(p: Parsed, path: List<String>) {
+                out += p
+                sounds[p.note.files[0].file] = path
+                if (p.note.folder.isNotEmpty()) folders += p.note.folder
+            }
+            runCatching { readIndex(String(tree.read(INDEX), Charsets.UTF_8)) }.getOrDefault(emptyList()).forEach { l -> left.remove(l.path.lowercase())?.let { add(Parsed(l.note.id, l.note), it) } }
+            // Am Computer umbenannt, verschoben oder dazugelegt.
+            left.values.forEach { path ->
+                val a = Attachment.named(path.last())
+                val now = System.currentTimeMillis()
+                add(Parsed(null, Note(java.util.UUID.randomUUID().toString(), path.last().substringBeforeLast('.'), "", cleanFolder(path.dropLast(1).joinToString("/")), created = now, modified = now, files = listOf(a), recording = true)), path)
+            }
+        }
+        return Found(out, folders.distinct(), skipped, files - listOf(INDEX), sounds)
     }
 
     private fun isText(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "txt", "text")

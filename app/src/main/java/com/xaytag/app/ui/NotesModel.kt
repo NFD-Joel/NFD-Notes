@@ -18,7 +18,6 @@ import com.xaytag.app.App
 import com.xaytag.app.core.Attachment
 import com.xaytag.app.core.Drawing
 import com.xaytag.app.core.Edit
-import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.History
 import com.xaytag.app.core.NOTE_ORDER
 import com.xaytag.app.core.Note
@@ -28,7 +27,7 @@ import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
 import com.xaytag.app.core.typed
 import com.xaytag.app.data.Sound
-import com.xaytag.app.data.plural
+import com.xaytag.app.data.count
 import com.xaytag.app.data.stamp
 import java.io.File
 import java.util.UUID
@@ -46,9 +45,9 @@ sealed interface Place {
     data object Trash : Place
 }
 
-enum class Screen { LIST, EDITOR, SETTINGS, DRAWING }
+enum class Screen { LIST, EDITOR, SETTINGS, DRAWING, RECORDER, PLAYER }
 
-data class Message(val text: String, val undo: (() -> Unit)? = null)
+data class Message(val text: String, val action: String = "Undo", val undo: (() -> Unit)? = null)
 
 class NotesModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as App
@@ -84,7 +83,7 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         val p = place
         val base = when {
             p == Place.Trash -> all.filter { it.trashed != null }
-            p == Place.Recordings && !searching -> all.filter { n -> n.trashed == null && n.files.any { it.kind == FileKind.AUDIO } }
+            p == Place.Recordings && !searching -> all.filter { n -> n.trashed == null && n.recording }
             // Die Suche geht immer über alle Notizen.
             p is Place.Folder && !searching -> all.filter { it.trashed == null && it.folder == p.path }
             else -> all.filter { it.trashed == null }
@@ -120,6 +119,8 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         when {
             viewing != null -> viewing = null
             screen == Screen.DRAWING -> closeDrawing()
+            // Die Aufnahme läuft weiter, unten in der Liste ist sie zu sehen.
+            screen == Screen.RECORDER || screen == Screen.PLAYER -> screen = Screen.LIST
             screen == Screen.EDITOR -> closeEditor()
             screen == Screen.SETTINGS -> screen = Screen.LIST
             selection.isNotEmpty() -> selection = emptySet()
@@ -138,23 +139,28 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun trash(ids: Set<String>) {
         selection = emptySet()
+        val what = countOf(ids)
+        if (Sound.current in ids.mapNotNull { notes[it]?.files?.firstOrNull()?.file }) Sound.stop()
         // Auch die laufende Aufnahme kommt so mit in den Papierkorb, statt verloren zu gehen.
         if (recorder.noteId in ids) recorder.stop()
         val now = System.currentTimeMillis()
         notes.change(ids) { it.copy(trashed = now, pinned = false) }
-        message = Message("${plural(ids.size, "note")} moved to trash") { notes.change(ids) { it.copy(trashed = null) } }
+        message = Message("$what moved to trash") { notes.change(ids) { it.copy(trashed = null) } }
     }
+
+    fun countOf(ids: Set<String>) = count(ids.mapNotNull { notes[it] })
 
     fun restore(ids: Set<String>) {
         selection = emptySet()
         notes.change(ids) { it.copy(trashed = null) }
-        message = Message("${plural(ids.size, "note")} restored")
+        message = Message("${countOf(ids)} restored")
     }
 
     fun erase(ids: Set<String>) {
         selection = emptySet()
+        val what = countOf(ids)
         notes.remove(ids)
-        message = Message("${plural(ids.size, "note")} deleted")
+        message = Message("$what deleted")
     }
 
     fun pin(ids: Set<String>) {
@@ -220,6 +226,11 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun open(id: String, new: Boolean = false) {
         val note = notes[id] ?: return
+        if (note.recording) {
+            playerId = id
+            screen = Screen.PLAYER
+            return
+        }
         fresh = new
         openId = id
         saved["open"] = id
@@ -227,6 +238,24 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         body = TextFieldValue(note.body, TextRange(if (new) note.body.length else 0))
         history = History()
         screen = Screen.EDITOR
+    }
+
+    // ---- Aufnahmen
+
+    var playerId by mutableStateOf<String?>(null)
+        private set
+    /** Aufnahme, die gerade umbenannt wird. */
+    var renaming by mutableStateOf<String?>(null)
+
+    fun rename(id: String, name: String) = notes.change(listOf(id)) { it.copy(title = name) }
+
+    fun showRecorder() {
+        closeEditor()
+        screen = Screen.RECORDER
+    }
+
+    fun leaveRecorder() {
+        if (screen == Screen.RECORDER) screen = Screen.LIST
     }
 
     fun typeTitle(text: String) {
@@ -350,39 +379,16 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         else addTo(id) { listOf(file.inputStream().use { store.save(file.name, it) }).also { file.delete() } }
     }
 
-    /** [new]: eigene Notiz im gerade offenen Ordner. Sonst kommt die Aufnahme in die offene Notiz. */
-    fun record(new: Boolean) {
+    /** [own]: eigenständige Aufnahme im gerade offenen Ordner. Sonst kommt sie in die offene Notiz. */
+    fun record(own: Boolean) {
         if (recorder.active) {
             message = Message("A recording is already running")
             return
         }
         saveNow()
-        val title = if (new) "Recording ${stamp().dropLast(3)}" else null
-        val id = if (title != null) UUID.randomUUID().toString() else openId ?: return
-        if (!recorder.start(id, title)) {
-            message = Message("The microphone can't be used right now")
-            return
-        }
-        if (title != null) {
-            val now = System.currentTimeMillis()
-            notes.put(listOf(Note(id, title, "", (place as? Place.Folder)?.path.orEmpty(), created = now, modified = now)))
-            open(id)
-        }
-    }
-
-    fun discardRecording() {
-        val id = recorder.noteId ?: return
-        val own = recorder.ownTitle
-        saveNow()
-        recorder.discard()
-        val n = notes[id] ?: return
-        if (own == null || n.title != own || n.body.isNotBlank() || n.files.isNotEmpty()) return
-        if (openId == id) {
-            openId = null
-            saved.remove<String>("open")
-            screen = Screen.LIST
-        }
-        notes.remove(listOf(id))
+        val id = if (own) null else openId ?: return
+        if (!recorder.start(id, if (own) (place as? Place.Folder)?.path.orEmpty() else "")) message = Message("The microphone can't be used right now")
+        else if (own) screen = Screen.RECORDER
     }
 
     fun detach(id: String, a: Attachment) {

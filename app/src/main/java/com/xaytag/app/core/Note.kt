@@ -18,6 +18,8 @@ data class Note(
     val trashed: Long? = null,
     val rev: Long = 1,
     val files: List<Attachment> = emptyList(),
+    /** Aufnahme statt Notiz: genau eine Tondatei, kein Text. Liegt aber in denselben Ordnern. */
+    val recording: Boolean = false,
 ) {
     val isEmpty get() = title.isBlank() && body.isBlank() && files.isEmpty()
 
@@ -29,6 +31,18 @@ data class Note(
         return (if (title.isBlank()) lines.drop(1) else lines).take(4).joinToString("  ").take(200)
     }
 }
+
+/** Bis 0.3.15 war eine Aufnahme eine Notiz ohne Text. Erkannt daran, dass beide im selben Moment entstanden sind. */
+fun wasRecording(n: Note): Boolean {
+    val a = n.files.singleOrNull()?.takeIf { n.body.isBlank() && it.kind == FileKind.AUDIO && !n.recording } ?: return false
+    val stamp = Regex("Recording (\\d{4}-\\d\\d-\\d\\d \\d\\d\\.\\d\\d\\.\\d\\d)\\.\\w+").matchEntire(a.name)?.groupValues?.get(1) ?: return false
+    if (n.title == "Recording ${stamp.dropLast(3)}") return true
+    val began = runCatching { java.time.LocalDateTime.parse(stamp, java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull() ?: return false
+    return n.title.isNotBlank() && kotlin.math.abs(n.created - began) < 5000
+}
+
+/** Tondatei mit dem Namen, den die Aufnahme in der App hat. */
+fun namedSound(n: Note): Attachment? = n.files.firstOrNull()?.let { it.copy(name = cleanSegment(n.title).ifEmpty { "Recording" } + "." + it.file.substringAfterLast('.')) }
 
 /** Angepinnte zuerst, dann die zuletzt geänderten. */
 val NOTE_ORDER: Comparator<Note> = compareByDescending<Note> { it.pinned }.thenByDescending { it.modified }.thenBy { it.id }

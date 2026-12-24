@@ -42,29 +42,33 @@ import kotlin.math.sqrt
 
 /** Fragt beim ersten Mal nach dem Mikrofon. Die Benachrichtigung ist freiwillig, aufgenommen wird auch ohne. */
 @Composable
-fun rememberRecord(model: NotesModel, new: Boolean): () -> Unit {
+fun rememberRecord(model: NotesModel, own: Boolean): () -> Unit {
     val context = LocalContext.current
     fun allowed() = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (allowed()) model.record(new) else model.message = Message("Allow the microphone to make recordings")
+        if (allowed()) model.record(own) else model.message = Message("Allow the microphone to make recordings")
     }
     return {
-        if (allowed()) model.record(new)
+        if (allowed()) model.record(own)
         else ask.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(Manifest.permission.RECORD_AUDIO))
     }
 }
 
-/** Laufende Aufnahme, in der Notiz und in der Liste. */
+/** Kleine Leiste: Aufnahme in einer Notiz, oder eine große, deren Bildschirm man verlassen hat. */
 @Composable
 fun RecordBar(model: NotesModel, modifier: Modifier = Modifier) {
     val r = model.recorder
-    val id = r.noteId ?: return
+    if (!r.active) return
+    val id = r.noteId
     val colors = MaterialTheme.colorScheme
     var discard by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxWidth(), color = colors.surfaceContainerHigh) {
         Column(modifier) {
             Row(
-                Modifier.fillMaxWidth().then(if (model.openId == id) Modifier else Modifier.clickable(onClickLabel = "Open note") { model.saveNow(); model.open(id) }).padding(16.dp, 8.dp, 12.dp, 8.dp),
+                Modifier.fillMaxWidth().then(
+                    if (id == null) Modifier.clickable(onClickLabel = "Open recorder") { model.showRecorder() }
+                    else if (model.openId == id) Modifier else Modifier.clickable(onClickLabel = "Open note") { model.saveNow(); model.open(id) },
+                ).padding(16.dp, 8.dp, 12.dp, 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(10.dp).background(if (r.paused) colors.outline else colors.error, CircleShape))
@@ -87,5 +91,5 @@ fun RecordBar(model: NotesModel, modifier: Modifier = Modifier) {
             if (r.silent) Text("No sound is coming in. Check if the microphone is blocked in Android.", Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), color = colors.error, style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (discard) ConfirmDialog("Discard recording?", "This recording is deleted. Text you wrote stays.", "Discard", true, { discard = false }) { model.discardRecording() }
+    if (discard) ConfirmDialog("Discard recording?", "What you recorded so far is deleted.", "Discard", true, { discard = false }) { r.discard() }
 }

@@ -45,12 +45,16 @@ class Recorder(private val context: Context, private val notes: Notes) {
     /** Rohdatei der laufenden Aufnahme. */
     var raw: File? = null
         private set
-    /** Notiz, zu der gerade aufgenommen wird. */
+    var active by mutableStateOf(false)
+        private set
+    /** Notiz, in die gerade aufgenommen wird. null: eigenständige Aufnahme. */
     var noteId by mutableStateOf<String?>(null)
         private set
-    /** Titel, falls die Notiz nur für diese Aufnahme angelegt wurde. */
-    var ownTitle: String? = null
+    /** Ordner einer eigenständigen Aufnahme. */
+    var folder by mutableStateOf("")
         private set
+    /** Gerade gespeicherte eigenständige Aufnahme. */
+    var lastSaved by mutableStateOf<String?>(null)
     var paused by mutableStateOf(false)
         private set
     var elapsed by mutableStateOf(0L)
@@ -64,13 +68,11 @@ class Recorder(private val context: Context, private val notes: Notes) {
         private set
     var message by mutableStateOf<String?>(null)
 
-    val active get() = noteId != null
-
     /** false: Mikrofon nicht verfügbar. */
-    fun start(id: String, title: String?): Boolean {
+    fun start(id: String?, into: String = ""): Boolean {
         if (active) return false
         Sound.stop()
-        val file = File(dir, "${id}_${stamp()}.aac")
+        val file = File(dir, "${id ?: OWN}_${stamp()}.aac")
         @Suppress("DEPRECATION")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
         try {
@@ -92,7 +94,10 @@ class Recorder(private val context: Context, private val notes: Notes) {
         recorder = r
         raw = file
         noteId = id
-        ownTitle = title
+        folder = into
+        // Für die Rettung nach einem Absturz.
+        if (id == null) runCatching { folderFile(file).writeText(into) }
+        active = true
         paused = false
         counted = 0
         since = SystemClock.elapsedRealtime()
@@ -109,7 +114,7 @@ class Recorder(private val context: Context, private val notes: Notes) {
                 val now = SystemClock.elapsedRealtime()
                 elapsed = counted + now - since
                 val level = runCatching { r.maxAmplitude / 32_767f }.getOrDefault(0f)
-                levels = (levels + level).takeLast(60)
+                levels = (levels + level).takeLast(120)
                 if (level > 0f) lastSound = now
                 silent = now - lastSound > 4000
                 if (++round % 50 == 0 && dir.usableSpace < 100_000_000) {
@@ -148,22 +153,29 @@ class Recorder(private val context: Context, private val notes: Notes) {
         }
         recorder = null
         noteId = null
+        active = false
         paused = false
         AudioService.refresh(context)
         return raw.also { raw = null }
     }
 
     fun stop() {
-        val id = noteId ?: return
-        val own = ownTitle
-        end()?.let { keep(it, id, own) }
+        if (!active) return
+        val id = noteId
+        val into = folder
+        end()?.let { keep(it, id, into, true) }
     }
 
     fun discard() {
-        end()?.delete()
+        end()?.let {
+            it.delete()
+            folderFile(it).delete()
+        }
     }
 
-    private fun keep(file: File, id: String, own: String?) {
+    private fun folderFile(raw: File) = File(dir, raw.nameWithoutExtension + ".folder")
+
+    private fun keep(file: File, id: String?, into: String, now: Boolean) {
         saving++
         scope.launch {
             val time = file.nameWithoutExtension.substringAfter('_')
@@ -174,17 +186,20 @@ class Recorder(private val context: Context, private val notes: Notes) {
                 }
             }
             result.onSuccess { a ->
-                if (notes[id] == null) {
-                    val now = System.currentTimeMillis()
-                    notes.put(listOf(Note(id, "Recording ${time.dropLast(3)}", "", created = now, modified = now, files = listOf(a))))
+                if (id == null || notes[id] == null) {
+                    val t = System.currentTimeMillis()
+                    val own = Note(UUID.randomUUID().toString(), "Recording ${time.dropLast(3)}", "", into, created = t, modified = t, files = listOf(a), recording = true)
+                    notes.put(listOf(own))
+                    if (now) lastSaved = own.id
                 } else notes.change(listOf(id), touch = true) { it.copy(files = it.files + a) }
                 file.delete()
+                folderFile(file).delete()
                 if (!notes.visible) notes.backup()
             }.onFailure {
                 if (file.length() < 2000) {
                     file.delete()
+                    folderFile(file).delete()
                     message = "The recording was too short"
-                    notes[id]?.let { n -> if (own != null && n.title == own && n.body.isBlank() && n.files.isEmpty()) notes.remove(listOf(id)) }
                 } else message = "The recording could not be saved yet. It will be tried again at the next start."
             }
             saving--
@@ -193,7 +208,14 @@ class Recorder(private val context: Context, private val notes: Notes) {
 
     /** Aufnahmen retten, bei denen die App oder das Handy mittendrin ausging. */
     fun recover() {
-        dir.listFiles()?.filter { it != raw && it.extension == "aac" }?.forEach { keep(it, it.name.substringBefore('_').ifEmpty { UUID.randomUUID().toString() }, null) }
+        dir.listFiles()?.filter { it != raw && it.extension == "aac" }?.forEach { f ->
+            val id = f.name.substringBefore('_')
+            keep(f, id.takeIf { it != OWN }, runCatching { folderFile(f).readText() }.getOrDefault(""), false)
+        }
+    }
+
+    private companion object {
+        const val OWN = "own"
     }
 
     /** Packt den Ton ohne Qualitätsverlust um, damit Länge und Springen überall stimmen. */

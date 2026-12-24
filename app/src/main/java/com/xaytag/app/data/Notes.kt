@@ -205,7 +205,7 @@ class Notes(private val context: Context) {
     suspend fun importFolder(uri: Uri): String {
         val tree = SafTree(context, uri)
         val found = withContext(Dispatchers.IO) { Backup.read(tree) }
-        return take(found.notes, found.skipped, tree, found.files)
+        return take(found.notes, found.skipped, tree, found.files, found.sounds)
     }
 
     suspend fun importFiles(uris: List<Uri>): String {
@@ -220,10 +220,10 @@ class Notes(private val context: Context) {
                 }.getOrNull().also { if (it == null) skipped++ }
             }
         }
-        return take(found, skipped, null, emptyList())
+        return take(found, skipped, null, emptyList(), emptyMap())
     }
 
-    private suspend fun take(found: List<Parsed>, skipped: Int, tree: FileTree?, files: List<List<String>>): String {
+    private suspend fun take(found: List<Parsed>, skipped: Int, tree: FileTree?, files: List<List<String>>, sounds: Map<String, List<String>>): String {
         val m = Backup.merge(all.orEmpty(), found)
         var missing = 0
         // Anhänge zuerst holen, damit keine Notiz auf eine fehlende Datei zeigt.
@@ -234,7 +234,7 @@ class Notes(private val context: Context) {
                     if (target.isFile) return@filter true
                     val part = File(store.dir, a.file + ".part")
                     runCatching {
-                        tree!!.get(listOf(ATTACHMENTS, a.file), part)
+                        tree!!.get(sounds[a.file] ?: listOf(ATTACHMENTS, a.file), part)
                         if (!part.renameTo(target)) throw IOException()
                     }.onFailure { part.delete(); missing++ }.isSuccess
                 }
@@ -245,11 +245,11 @@ class Notes(private val context: Context) {
                     }.onFailure { missing++ }.getOrNull()
                 }
                 n.copy(files = own + foreign)
-            }.filterNot { it.isEmpty }
+            }.filterNot { it.isEmpty || it.recording && it.files.isEmpty() }
         }
         put(ready)
         val parts = listOfNotNull(
-            "${plural(m.add.size, "note")} imported", m.update.size.takeIf { it > 0 }?.let { "$it updated" },
+            "${count(m.add)} imported", m.update.size.takeIf { it > 0 }?.let { "$it updated" },
             m.same.takeIf { it > 0 }?.let { "$it already here" }, skipped.takeIf { it > 0 }?.let { "${plural(it, "other file")} skipped" },
             missing.takeIf { it > 0 }?.let { "${plural(it, "attachment")} not found" },
         )
@@ -260,5 +260,9 @@ class Notes(private val context: Context) {
         private const val FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }
+
+/** "2 notes", "1 recording" oder gemischt "3 items". */
+fun count(list: Collection<Note>) = plural(list.size, noun(list))
+fun noun(list: Collection<Note>) = if (list.none { it.recording }) "note" else if (list.all { it.recording }) "recording" else "item"
 
 fun plural(count: Int, noun: String) = if (count == 1) "1 $noun" else "$count ${noun}s"

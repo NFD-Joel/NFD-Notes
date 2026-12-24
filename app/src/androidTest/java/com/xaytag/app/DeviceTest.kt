@@ -106,7 +106,7 @@ class DeviceTest {
 
     @Test fun writeAndCheck() {
         launch()
-        see("No notes yet")
+        see("Nothing here yet")
         tap("New note")
         field(0).text = "Einkauf"
         field(1).click()
@@ -329,7 +329,7 @@ class DeviceTest {
         }
     }
 
-    @Test fun recordAsNote() {
+    @Test fun recorder() {
         main { app.notes.addFolder("Uni") }
         launch()
         obj("Folders").click()
@@ -337,57 +337,79 @@ class DeviceTest {
         tap("Record")
         if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != 0) allow()
         obj("Stop and save")
-        // Während der Aufnahme mitschreiben
-        field(1).click()
-        keys("Wichtig fuer die Pruefung")
-        Thread.sleep(1500)
-        shot("22-recording")
+        // Keine Notiz, solange aufgenommen wird
+        assertTrue(main { app.notes.all!!.isEmpty() })
+        Thread.sleep(3000)
+        shot("22-recorder")
         tap("Pause recording")
+        see("Paused")
         val before = main { app.recorder.elapsed }
         Thread.sleep(1500)
         assertEquals(before, main { app.recorder.elapsed })
+        shot("22b-paused")
         tap("Resume recording")
         // Im Hintergrund geht es weiter
         device.pressHome()
         Thread.sleep(3000)
         assertTrue(main { app.recorder.active && !app.recorder.paused && app.recorder.elapsed > before + 2000 })
-        device.openNotification()
-        Thread.sleep(1500)
-        shot("26-notification")
-        device.pressBack()
         val copy = File(context.cacheDir, "halb.aac")
         main { app.recorder.raw!! }.copyTo(copy, true)
         launch()
-        shot("27-list-recording")
+        // Kleine Leiste führt zurück zum Rekorder
+        shot("27-bar")
+        val bar = obj("Pause recording").visibleBounds
+        device.click(150, bar.centerY())
+        see("Save")
+        obj("Uni")
         val total = main { app.recorder.elapsed }
         tap("Stop and save")
-        waitFor("Aufnahme fehlt") { only().files.size == 1 }
+        see("Recording saved")
+        shot("31-saved")
+        tap("Rename")
+        see("Rename recording")
+        device.findObject(By.clazz("android.widget.EditText")).text = "Vorlesung"
+        tap("Rename")
+        waitFor("nicht umbenannt") { only().title == "Vorlesung" }
         val n = only()
+        assertTrue(n.recording && n.body.isEmpty())
         assertEquals("Uni", n.folder)
-        assertEquals("Wichtig fuer die Pruefung", n.body)
-        assertTrue(n.title, n.title.startsWith("Recording 20"))
         val a = n.files.single()
         assertTrue(a.name, a.name.endsWith(".m4a"))
         val length = kotlinx.coroutines.runBlocking { app.notes.store.length(a) }
         assertTrue("$length statt $total", length in (total - 1500).toInt()..(total + 1500).toInt())
         assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
+        put("Eine Notiz" to "mit Text")
         obj("Folders").click()
         tap("Recordings")
-        tap("Play ${n.title}")
+        tap("Play Vorlesung")
         waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
-        shot("23-recordings")
-        tap(n.title)
+        assertFalse(device.hasObject(By.text("Eine Notiz")))
+        tap("Vorlesung")
         see("+10 s")
-        shot("28-playing")
-        tap("1×")
-        see("1.5×")
+        shot("28-player")
+        tap("Speed 1×")
+        see("Speed 1.5×")
+        tap("Pause")
+        waitFor("nicht angehalten") { !main { com.xaytag.app.data.Sound.playing } }
+        tap("−10 s")
+        tap("Play")
         waitFor("hört nicht auf") { main { com.xaytag.app.data.Sound.current } == null }
-        // Abgebrochene Aufnahme wird beim nächsten Start gerettet
-        copy.copyTo(File(app.recorder.dir, "weg_2026-01-02 03.04.05.aac"))
+        tap("Back")
+        obj("Folders").click()
+        tap("All notes")
+        see("Eine Notiz")
+        shot("32-mixed")
+        obj("Vorlesung").longClick()
+        tap("Delete")
+        see("1 recording moved to trash")
+        tap("Undo")
+        see("Vorlesung")
+        // Abgebrochene Aufnahme wird beim nächsten Start gerettet, im richtigen Ordner
+        copy.copyTo(File(app.recorder.dir, "own_2026-01-02 03.04.05.aac"))
+        File(app.recorder.dir, "own_2026-01-02 03.04.05.folder").writeText("Uni")
         main { app.recorder.recover() }
-        waitFor("nicht gerettet") { main { app.notes["weg"] }?.files?.size == 1 }
-        assertEquals("Recording 2026-01-02 03.04", main { app.notes["weg"]!!.title })
-        assertTrue(kotlinx.coroutines.runBlocking { app.notes.store.length(app.notes["weg"]!!.files.single()) } > 2000)
+        waitFor("nicht gerettet") { main { app.notes.all!!.any { it.title == "Recording 2026-01-02 03.04" && it.recording && it.folder == "Uni" } } }
+        assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
     }
 
     @Test fun recordIntoNoteAndDiscard() {
@@ -398,18 +420,27 @@ class DeviceTest {
         tap("Recording")
         if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != 0) allow()
         obj("Stop and save")
+        // Dabei weiterschreiben
+        field(1).click()
+        keys("Wichtig")
         Thread.sleep(1500)
+        shot("26-in-note")
         tap("Stop and save")
         waitFor("Aufnahme fehlt") { only().files.size == 1 }
-        tap("Back")
-        // Verwerfen hinterlässt keine leere Notiz
+        assertTrue(!only().recording && only().body == "Wichtig")
+        device.pressBack()
+        Thread.sleep(500)
+        if (!device.hasObject(By.text("NFD Notes"))) tap("Back")
+        // Verwerfen hinterlässt nichts
         tap("Record")
         obj("Stop and save")
         tap("Discard recording")
-        tap("Discard")
-        waitFor("Notiz blieb") { main { app.notes.all!!.size } == 1 }
-        assertFalse(main { app.recorder.active })
+        see("Discard recording?")
+        device.findObjects(By.text("Discard")).maxByOrNull { it.visibleBounds.right }!!.click()
+        waitFor("läuft noch") { !main { app.recorder.active } }
         see("NFD Notes")
+        assertEquals(1, main { app.notes.all!!.size })
+        assertTrue(main { app.recorder.dir.listFiles()!!.isEmpty() })
     }
 
     @Test fun marksStayHidden() {
@@ -477,9 +508,13 @@ class DeviceTest {
             db.execSQL("CREATE TABLE gone (id TEXT PRIMARY KEY, time INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE saved (id TEXT PRIMARY KEY, path TEXT NOT NULL, rev INTEGER NOT NULL)")
             db.execSQL("INSERT INTO notes VALUES ('a','Alt','Inhalt','F',1,5,6,NULL,3)")
-            db.version = 1
+            db.execSQL("ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT ''")
+            db.execSQL("INSERT INTO notes VALUES ('b','Recording 2026-12-24 08.01','','F',0,5,6,NULL,3,'x.m4a\tRecording 2026-12-24 08.01.02.m4a')")
+            db.version = 2
         }
         val db = com.xaytag.app.data.Database(context, "old.db")
+        assertEquals(listOf("b"), db.notes().filter { it.recording }.map { it.id })
+        db.remove(listOf("b"))
         val n = db.notes().single()
         assertEquals(Note("a", "Alt", "Inhalt", "F", true, 5, 6, null, 3), n)
         val with = n.copy(files = listOf(com.xaytag.app.core.Attachment.named("x.pdf")))

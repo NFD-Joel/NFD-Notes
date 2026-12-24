@@ -378,4 +378,62 @@ class NotesTest {
         assertTrue("$loose", loose <= 10)
         assertTrue(steps > 200_000)
     }
+
+    private fun recording(n: Int, title: String, folder: String = "") = note(n, title, "", folder).copy(files = listOf(attach("Recording 2026-01-0$n 10.00.00.m4a", "ton$n")), recording = true)
+
+    @Test fun recordingsInBackup() {
+        var a = recording(1, "Vorlesung: Teil 1", "Uni"); val b = recording(2, "Vorlesung Teil 1", "Uni").copy(pinned = true); var c = recording(3, "Idee")
+        val n = note(4, "Vorlesung Teil 1", "Text", "Uni")
+        assertEquals(4, backup(listOf(a, b, c, n)))
+        assertEquals(listOf("Idee.m4a", "Uni/Vorlesung Teil 1 (1).m4a", "Uni/Vorlesung Teil 1.m4a", "Uni/Vorlesung Teil 1.md", "attachments/recordings.tsv"), files())
+        assertEquals("ton1", File(tmp.root, "Uni/Vorlesung Teil 1.m4a").readText())
+        assertEquals(0, backup(listOf(a, b, c, n)))
+        // Zurückholen: alles gleich, auch was nicht im Dateinamen steht
+        fun same(want: List<Note>) = Backup.read(LocalTree(tmp.root)).let { f ->
+            assertEquals(want.sortedBy { it.id }, f.notes.map { it.note.copy(rev = want.first { w -> w.id == it.note.id }.rev) }.sortedBy { it.id })
+            want.filter { it.recording }.forEach { assertEquals("ton" + it.id.last(), File(tmp.root, f.sounds[it.files[0].file]!!.joinToString("/")).readText()) }
+        }
+        same(listOf(a, b, c, n))
+        // Umbenennen, verschieben, Papierkorb
+        a = a.copy(title = "Neu", folder = "", rev = 2); c = c.copy(trashed = 9, rev = 2)
+        backup(listOf(a, b, c, n))
+        assertEquals(listOf("Neu.m4a", "Trash/Idee.m4a", "Uni/Vorlesung Teil 1 (1).m4a", "Uni/Vorlesung Teil 1.md", "attachments/recordings.tsv"), files())
+        same(listOf(a, b, c, n))
+        // Neu installiert, gleicher Ordner: nichts doppelt
+        state.clear()
+        backup(listOf(a, b, c, n))
+        assertEquals(5, files().size)
+        // Fremde Tondatei am selben Platz bleibt
+        File(tmp.root, "Fremd.m4a").writeText("fremd")
+        val d = recording(5, "Fremd")
+        backup(listOf(a, b, c, n, d))
+        assertEquals("fremd", File(tmp.root, "Fremd.m4a").readText())
+        assertTrue(File(tmp.root, "Fremd (1).m4a").exists())
+        // Am Computer dazugelegt oder umbenannt: kommt als Aufnahme mit
+        val found = Backup.read(LocalTree(tmp.root)).notes.single { it.id == null }.note
+        assertTrue(found.recording && found.title == "Fremd")
+        // Gelöscht
+        backup(listOf(n))
+        assertEquals(listOf("Fremd.m4a", "Uni/Vorlesung Teil 1.md", "attachments/recordings.tsv"), files())
+        // Fremder Ordner ohne Liste: Musik wird nicht zur Aufnahme
+        val music = tmp.newFolder("musik").also { File(it, "Lied.mp3").writeText("x") }
+        assertTrue(Backup.read(LocalTree(music)).notes.isEmpty())
+    }
+
+    @Test fun oldRecordingsBecomeOwn() {
+        val began = java.time.LocalDateTime.of(2026, 12, 24, 8, 1, 2).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val f = Attachment("x.m4a", "Recording 2026-12-24 08.01.02.m4a")
+        val n = Note(id(1), "Recording 2026-12-24 08.01", "", "Uni", created = began, modified = began, files = listOf(f))
+        assertTrue(wasRecording(n))
+        assertTrue(wasRecording(n.copy(title = "Vorlesung")))
+        assertFalse(wasRecording(n.copy(body = "Text")))
+        assertFalse(wasRecording(n.copy(title = "Alte Notiz", created = began - 60_000)))
+        assertFalse(wasRecording(n.copy(files = listOf(f, f.copy(file = "y.m4a")))))
+        assertEquals("Teil 1.m4a", namedSound(n.copy(title = "Teil: 1"))!!.name)
+        // Die alte Notizdatei verschwindet aus der Sicherung, die Tondatei kommt an ihren Platz
+        val old = n.copy(files = listOf(attach("Recording 2026-12-24 08.01.02.m4a")))
+        backup(listOf(old))
+        backup(listOf(old.copy(recording = true, rev = 2)))
+        assertEquals(listOf("Uni/Recording 2026-12-24 08.01.m4a", "attachments/recordings.tsv"), files())
+    }
 }

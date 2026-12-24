@@ -8,13 +8,14 @@ import com.xaytag.app.core.Note
 import com.xaytag.app.core.Saved
 import com.xaytag.app.core.decodeFiles
 import com.xaytag.app.core.encodeFiles
+import com.xaytag.app.core.wasRecording
 
-class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(context, name, null, 2) {
+class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(context, name, null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
                 "pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL, " +
-                "files TEXT NOT NULL DEFAULT '')",
+                "files TEXT NOT NULL DEFAULT '', recording INTEGER NOT NULL DEFAULT 0)",
         )
         db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY)")
         // Merkt sich endgültig gelöschte Notizen, damit der spätere Abgleich sie nicht zurückholt.
@@ -25,18 +26,25 @@ class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(c
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         // 2: Anhänge
         if (old < 2) db.execSQL("ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT ''")
+        // 3: Aufnahmen sind keine Notizen mehr
+        if (old < 3) {
+            db.execSQL("ALTER TABLE notes ADD COLUMN recording INTEGER NOT NULL DEFAULT 0")
+            read(db).filter(::wasRecording).forEach { db.execSQL("UPDATE notes SET recording=1, rev=rev+1 WHERE id=?", arrayOf(it.id)) }
+        }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
     }
 
-    fun notes(): List<Note> = readableDatabase.query("notes", null, null, null, null, null, null).use { c ->
+    fun notes(): List<Note> = read(readableDatabase)
+
+    private fun read(db: SQLiteDatabase): List<Note> = db.query("notes", null, null, null, null, null, null).use { c ->
         fun i(name: String) = c.getColumnIndexOrThrow(name)
         generateSequence { if (c.moveToNext()) c else null }.map {
             Note(
                 it.getString(i("id")), it.getString(i("title")), it.getString(i("body")), it.getString(i("folder")), it.getInt(i("pinned")) == 1,
-                it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")), decodeFiles(it.getString(i("files"))),
+                it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")), decodeFiles(it.getString(i("files"))), it.getInt(i("recording")) == 1,
             )
         }.toList()
     }
@@ -47,7 +55,7 @@ class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(c
                 "notes", null,
                 ContentValues().apply {
                     put("id", n.id); put("title", n.title); put("body", n.body); put("folder", n.folder); put("pinned", if (n.pinned) 1 else 0)
-                    put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev); put("files", encodeFiles(n.files))
+                    put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev); put("files", encodeFiles(n.files)); put("recording", if (n.recording) 1 else 0)
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )

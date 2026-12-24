@@ -5,7 +5,7 @@ Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet 
 **Stand:** 0.3, frühe Testversion. Richte gleich die Sicherung ein.
 
 - Text mit Formatierung beim Schreiben, Checklisten, Links
-- Sprachrekorder: Aufnahmen sind Notizen mit Ordnern, Suche und Text dazu, auch bei ausgeschaltetem Bildschirm
+- Sprachrekorder: Aufnahmen liegen als eigene Einträge in denselben Ordnern, auch bei ausgeschaltetem Bildschirm. Oder direkt in einer Notiz
 - Fotos, Videos, Dateien und Zeichnungen als Anhang
 - Ordner mit Unterordnern, Anpinnen, Suche, Papierkorb
 - Mehrere Notizen auswählen: halten und ziehen
@@ -23,7 +23,8 @@ https://github.com/NFD-Joel/NFD-Notes
 
 ## Sicherung und Umzug
 
-Jede Notiz wird eine `.md`-Datei mit einem kurzen Kopf (ID, Titel, Datum). Anhänge liegen im Ordner `attachments`,
+Jede Notiz wird eine `.md`-Datei mit einem kurzen Kopf (ID, Titel, Datum). Aufnahmen sind normale
+Tondateien in ihrem Ordner. Anhänge liegen im Ordner `attachments`,
 Zeichnungen als normale SVG-Dateien. Gesichert wird beim Verlassen der App.
 Auf einem neuen Handy unter Settings > Import a folder den Sicherungsordner wählen. Fremde Dateien im Ordner werden nie verändert.
 
