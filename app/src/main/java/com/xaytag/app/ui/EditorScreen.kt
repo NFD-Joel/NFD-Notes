@@ -1,6 +1,7 @@
 package com.xaytag.app.ui
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -8,6 +9,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -104,7 +110,7 @@ import com.xaytag.app.core.toggleCheckbox
 import com.xaytag.app.core.toggleLines
 import com.xaytag.app.core.toggleWrap
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditorScreen(model: NotesModel) {
     val context = LocalContext.current
@@ -120,6 +126,11 @@ fun EditorScreen(model: NotesModel) {
     val paper = if (model.asList) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainerLowest
     var attach by remember { mutableStateOf(false) }
     var paint by remember { mutableStateOf(false) }
+    // Beim Schreiben stehen unten die Formate, sonst die Aktionen für die ganze Notiz.
+    var inText by remember { mutableStateOf(false) }
+    val hardware = LocalConfiguration.current.let { it.keyboard != Configuration.KEYBOARD_NOKEYS && it.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO }
+    val writing = WindowInsets.isImeVisible || inText && (hardware || !model.body.selection.collapsed)
+    val acting = if (model.asList) !WindowInsets.isImeVisible else !writing
     Scaffold(
         containerColor = paper,
         topBar = {
@@ -131,33 +142,35 @@ fun EditorScreen(model: NotesModel) {
                     ReminderButton(model, note)
                     IconButton(model::undo, enabled = remember(steps) { model.history.canUndo }) { Icon(painterResource(R.drawable.undo), "Undo") }
                     IconButton(model::redo, enabled = remember(steps) { model.history.canRedo }) { Icon(painterResource(R.drawable.redo), "Redo") }
-                    IconButton({ model.closeEditor(); model.trash(setOf(note.id)) }) { Icon(painterResource(R.drawable.trash), "Delete") }
                     Box {
                         IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
-                        AttachMenu(model, attach) { attach = false }
                         DropdownMenu(menu, { menu = false }) {
-                            if (model.asList) DropdownMenuItem({ Text("Attach") }, { menu = false; attach = true })
-                            DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
                             if (model.asList && model.checks.any { it.check.done }) DropdownMenuItem({ Text("Delete done items") }, { menu = false; model.removeDone() })
                             if (model.asList) DropdownMenuItem({ Text("Show as text") }, { menu = false; model.showAsList(false) })
                             else if (remember(text) { parseChecks(text) != null }) DropdownMenuItem({ Text("Show as checklist") }, { menu = false; model.showAsList(true) })
-                            if (model.notes.accents) DropdownMenuItem({ Text("Color") }, { menu = false; paint = true })
-                            DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
                             DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
-                            DropdownMenuItem({ Text("Share") }, { menu = false; model.saveNow(); model.notes[note.id]?.let { share(context, model.store, listOf(it)) } })
                         }
                     }
                 },
             )
         },
         bottomBar = {
-            Column(Modifier.imePadding().navigationBarsPadding()) {
-                RecordBar(model)
-                if (!model.asList) Toolbar(model, shown) { link = true }
+            Column(Modifier.imePadding()) {
+                RecordBar(model, if (acting) Modifier else Modifier.navigationBarsPadding())
+                // Hängt an beiden Leisten, aber nur einmal: Beim Wechsel der Leiste ginge sonst das ausgesuchte Foto verloren.
+                Box(Modifier.padding(start = 12.dp)) { AttachMenu(model, attach) { attach = false } }
+                if (acting) Actions {
+                    Action(R.drawable.attach, "Attach") { attach = true }
+                    Action(R.drawable.pin, if (note.pinned) "Unpin" else "Pin") { model.pin(setOf(note.id)) }
+                    if (model.notes.accents) Action(R.drawable.color, "Color") { paint = true }
+                    Action(R.drawable.folder, "Move") { move = true }
+                    Action(R.drawable.share, "Share") { model.saveNow(); model.notes[note.id]?.let { share(context, model.store, listOf(it)) } }
+                    Action(R.drawable.trash, "Delete") { model.closeEditor(); model.trash(setOf(note.id)) }
+                } else if (!model.asList) Column(Modifier.navigationBarsPadding()) { Toolbar(model, shown, { attach = true }) { link = true } }
             }
         },
     ) { insets ->
-        if (model.asList) ChecklistBody(model, note, Modifier.padding(insets)) else Fields(model, note, shown, Modifier.padding(insets))
+        if (model.asList) ChecklistBody(model, note, Modifier.padding(insets)) else Fields(model, note, shown, Modifier.padding(insets)) { inText = it }
     }
     if (paint) ColorDialog(note.color, { paint = false }) { model.paint(setOf(note.id), it) }
 
@@ -177,7 +190,7 @@ fun EditorScreen(model: NotesModel) {
 }
 
 @Composable
-private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modifier) {
+private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modifier, onFocus: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -203,7 +216,7 @@ private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modif
             if (note.remind != null) ReminderLine(note, Modifier.padding(bottom = 12.dp))
             BasicTextField(
                 model.body, model::type,
-                Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note" }.drawBehind {
+                Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { onFocus(it.isFocused) }.semantics { contentDescription = "Note" }.drawBehind {
                     // Gezeichnete Kästchen statt der Zeichen ☐ und ☑, die nur ihren Platz freihalten.
                     val l = layout ?: return@drawBehind
                     val s = seen ?: return@drawBehind
@@ -312,13 +325,12 @@ private fun style(look: Look, accent: Color, faint: Color, accents: Accents): Sp
 }
 
 @Composable
-private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
+private fun Toolbar(model: NotesModel, shown: Shown?, onAttach: () -> Unit, onLink: () -> Unit) {
     val context = LocalContext.current
     val at = model.body.selection
     val url = shown?.links?.firstOrNull { at.min >= it.first && at.max <= it.second }?.third
         ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("mailto:") }
     val on = remember(shown, at) { shown?.spans?.filter { at.min >= it.b && at.max <= it.c || !at.collapsed && at.min == it.a && at.max == it.d }?.flatMap { it.looks }.orEmpty() }
-    var attach by remember { mutableStateOf(false) }
     var marking by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(12.dp, 4.dp, 12.dp, 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -338,10 +350,7 @@ private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
             if (url != null) TextButton({
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { model.message = Message("No app can open this link") }
             }) { Text("Open link") }
-            Box {
-                IconButton({ attach = true }) { Icon(painterResource(R.drawable.attach), "Attach") }
-                AttachMenu(model, attach) { attach = false }
-            }
+            IconButton(onAttach) { Icon(painterResource(R.drawable.attach), "Attach") }
             IconButton({ if (model.body.text.isBlank()) model.startChecks() else model.apply { toggleLines(it, LineKind.CHECK) } }) { Icon(painterResource(R.drawable.checklist), "Checklist") }
             IconButton({ model.apply { toggleLines(it, LineKind.BULLET) } }) { Icon(painterResource(R.drawable.bullets), "Bullet list") }
             Letter("1.", "Numbered list") { model.apply { toggleLines(it, LineKind.NUMBER) } }
