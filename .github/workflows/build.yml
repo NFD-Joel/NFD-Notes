@@ -2,7 +2,7 @@ name: APK bauen
 # Diese Datei nicht umbenennen: GitHub zählt sonst wieder ab 1 und Android lehnt die Updates ab.
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!shots"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,7 +12,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       APK: app/build/outputs/apk/release/app-release.apk
     steps:
@@ -24,11 +23,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.11.1"
-      - name: Schlüssel laden (falls hinterlegt)
-        if: env.KEYSTORE_B64 != ''
+      # Der Schlüssel liegt verschlüsselt im Repo (signing/release.p12). Ohne das Secret KEYSTORE_PASSWORD ist er wertlos.
+      - name: Schlüssel laden (falls vorhanden)
+        if: env.KEYSTORE_PASSWORD != ''
         run: |
-          printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
-          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          if [ -f signing/release.p12 ]; then
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/signing/release.p12" >> "$GITHUB_ENV"
+          fi
       - name: Testen und bauen
         run: gradle testReleaseUnitTest assembleRelease --stacktrace
       - name: Berechtigungen prüfen
@@ -39,10 +40,10 @@ jobs:
           cat permissions.txt
           bash scripts/check-permissions.sh app.properties < permissions.txt
       - name: Hinweis, wenn der Schlüssel fehlt
-        if: github.ref == 'refs/heads/main' && env.KEYSTORE_B64 == ''
+        if: github.ref == 'refs/heads/main' && env.KEYSTORE_FILE == ''
         run: echo "::warning::Kein Release erstellt, weil der Signaturschlüssel fehlt (siehe README)."
       - name: Als Release veröffentlichen
-        if: github.ref == 'refs/heads/main' && env.KEYSTORE_B64 != ''
+        if: github.ref == 'refs/heads/main' && env.KEYSTORE_FILE != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
