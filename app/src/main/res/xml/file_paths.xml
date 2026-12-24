@@ -1,0 +1,5 @@
+<!-- Freigegeben wird immer nur die eine Datei, die du öffnest, teilst oder gerade fotografierst. -->
+<paths>
+    <files-path name="attachments" path="attachments/" />
+    <cache-path name="camera" path="camera/" />
+</paths>

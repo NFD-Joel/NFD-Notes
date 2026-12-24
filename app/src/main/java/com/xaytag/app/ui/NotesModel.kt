@@ -7,23 +7,37 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.xaytag.app.App
+import com.xaytag.app.core.Attachment
+import com.xaytag.app.core.Drawing
 import com.xaytag.app.core.Edit
 import com.xaytag.app.core.History
 import com.xaytag.app.core.NOTE_ORDER
 import com.xaytag.app.core.Note
+import com.xaytag.app.core.Stroke
 import com.xaytag.app.core.continueList
 import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
+import com.xaytag.app.data.Sound
 import com.xaytag.app.data.plural
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface Place {
     data object All : Place
@@ -31,12 +45,23 @@ sealed interface Place {
     data object Trash : Place
 }
 
-enum class Screen { LIST, EDITOR, SETTINGS }
+enum class Screen { LIST, EDITOR, SETTINGS, DRAWING }
 
 data class Message(val text: String, val undo: (() -> Unit)? = null)
 
-class NotesModel(app: Application) : AndroidViewModel(app) {
+class NotesModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     val notes = (app as App).notes
+    val store get() = notes.store
+
+    init {
+        // Android darf die App beenden, während die Kamera offen ist. Danach geht es in derselben Notiz weiter.
+        saved.get<String>("open")?.let { id ->
+            viewModelScope.launch {
+                snapshotFlow { notes.all }.first { it != null }
+                if (openId == null) open(id)
+            }
+        }
+    }
     var screen by mutableStateOf(Screen.LIST)
         private set
     var place by mutableStateOf<Place>(Place.All)
@@ -89,6 +114,8 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         when {
+            viewing != null -> viewing = null
+            screen == Screen.DRAWING -> closeDrawing()
             screen == Screen.EDITOR -> closeEditor()
             screen == Screen.SETTINGS -> screen = Screen.LIST
             selection.isNotEmpty() -> selection = emptySet()
@@ -176,18 +203,20 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
         private set
     private var saveJob: Job? = null
 
-    fun new(text: String = "", title: String = "") {
+    fun new(text: String = "", title: String = "", uris: List<Uri> = emptyList()) {
         saveNow()
         val now = System.currentTimeMillis()
         val note = Note(UUID.randomUUID().toString(), title, text, (place as? Place.Folder)?.path.orEmpty(), created = now, modified = now)
         notes.put(listOf(note))
-        open(note.id, true)
+        open(note.id, uris.isEmpty())
+        attach(uris)
     }
 
     fun open(id: String, new: Boolean = false) {
         val note = notes[id] ?: return
         fresh = new
         openId = id
+        saved["open"] = id
         title = note.title
         body = TextFieldValue(note.body, TextRange(if (new) note.body.length else 0))
         history = History()
@@ -256,8 +285,166 @@ class NotesModel(app: Application) : AndroidViewModel(app) {
         // Leere Notizen gar nicht erst behalten.
         if (notes[id]?.isEmpty == true) notes.remove(listOf(id))
         openId = null
+        saved.remove<String>("open")
+        Sound.stop()
         screen = Screen.LIST
     }
 
-    override fun onCleared() = saveNow()
+    override fun onCleared() {
+        saveNow()
+        Sound.stop()
+    }
+
+    // ---- Anhänge
+
+    /** Wie viele Dateien gerade kopiert werden. */
+    var adding by mutableStateOf(0)
+        private set
+    var viewing by mutableStateOf<Pair<List<Attachment>, Int>?>(null)
+        private set
+
+    fun view(list: List<Attachment>, a: Attachment) {
+        viewing = list to list.indexOf(a).coerceAtLeast(0)
+    }
+
+    fun closeView() {
+        viewing = null
+    }
+
+    private fun addTo(id: String, work: () -> List<Attachment>) {
+        adding++
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { work() } }
+                .onSuccess { new -> if (new.isNotEmpty()) notes.change(listOf(id), touch = true) { it.copy(files = it.files + new) } }
+                .onFailure { message = Message(it.message ?: "Could not add the file") }
+            adding--
+        }
+    }
+
+    fun attach(uris: List<Uri>) {
+        val id = openId ?: return
+        // Jede einzeln, damit eine unlesbare Datei die anderen nicht aufhält.
+        uris.forEach { uri -> addTo(id) { listOf(store.take(uri)) } }
+    }
+
+    fun newPhoto(): Uri {
+        val dir = File(getApplication<Application>().cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "Photo ${stamp()}.jpg")
+        saved["photo"] = file.path
+        return FileProvider.getUriForFile(getApplication(), "${getApplication<Application>().packageName}.files", file)
+    }
+
+    fun photoTaken(ok: Boolean) {
+        val file = saved.remove<String>("photo")?.let(::File) ?: return
+        val id = openId ?: saved.get<String>("open")
+        if (!ok || id == null || file.length() == 0L) file.delete()
+        else addTo(id) { listOf(file.inputStream().use { store.save(file.name, it) }).also { file.delete() } }
+    }
+
+    fun recorded(file: File?) {
+        val id = openId ?: return
+        if (file == null) message = Message("The recording was too short")
+        else addTo(id) { listOf(file.inputStream().use { store.save("Voice note ${stamp()}.m4a", it) }).also { file.delete() } }
+    }
+
+    private fun stamp() = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(Date())
+
+    fun detach(id: String, a: Attachment) {
+        val at = notes[id]?.files?.indexOf(a) ?: return
+        if (Sound.current == a.file) Sound.stop()
+        notes.change(listOf(id), touch = true) { it.copy(files = it.files - a) }
+        message = Message("${a.name} removed") { notes.change(listOf(id)) { n -> n.copy(files = n.files.toMutableList().apply { add(at.coerceIn(0, size), a) }) } }
+    }
+
+    // ---- Zeichnen
+
+    var strokes by mutableStateOf<List<Stroke>>(emptyList())
+        private set
+    var drawHeight by mutableStateOf(0f)
+        private set
+    private var drawingFile: Attachment? = null
+    private var drawingSaved: List<Stroke> = emptyList()
+    private var strokesBack by mutableStateOf<List<List<Stroke>>>(emptyList())
+    private var strokesForward by mutableStateOf<List<List<Stroke>>>(emptyList())
+    val canUndoStroke get() = strokesBack.isNotEmpty()
+    val canRedoStroke get() = strokesForward.isNotEmpty()
+
+    fun draw(a: Attachment?) {
+        saveNow()
+        val old = a?.let { store.drawing(it) }
+        if (a != null && old == null) {
+            message = Message("This picture can't be edited here")
+            return
+        }
+        drawingFile = a
+        strokes = old?.strokes.orEmpty()
+        drawingSaved = strokes
+        drawHeight = old?.height ?: 0f
+        strokesBack = emptyList()
+        strokesForward = emptyList()
+        screen = Screen.DRAWING
+    }
+
+    /** Ein neues Blatt bekommt die Form des Bildschirms. */
+    fun sizeDrawing(height: Float) {
+        if (drawHeight == 0f) drawHeight = height
+    }
+
+    private fun step(before: List<Stroke>, after: List<Stroke>) {
+        strokesBack = (strokesBack + listOf(before)).takeLast(200)
+        strokesForward = emptyList()
+        strokes = after
+    }
+
+    fun addStroke(s: Stroke) = step(strokes, strokes + s)
+    fun showStrokes(list: List<Stroke>) {
+        strokes = list
+    }
+    fun erased(before: List<Stroke>, after: List<Stroke>) {
+        if (after.size != before.size) step(before, after)
+    }
+
+    fun undoStroke() {
+        val last = strokesBack.lastOrNull() ?: return
+        strokesBack = strokesBack.dropLast(1)
+        strokesForward = strokesForward + listOf(strokes)
+        strokes = last
+    }
+
+    fun redoStroke() {
+        val next = strokesForward.lastOrNull() ?: return
+        strokesForward = strokesForward.dropLast(1)
+        strokesBack = strokesBack + listOf(strokes)
+        strokes = next
+    }
+
+    /** Jede Fassung wird eine neue Datei und ersetzt die alte in der Notiz. */
+    private fun saveDrawing() {
+        val id = openId ?: return
+        if (screen != Screen.DRAWING || strokes == drawingSaved || drawHeight == 0f) return
+        val old = drawingFile
+        if (strokes.isEmpty()) {
+            if (old != null) notes.change(listOf(id), touch = true) { it.copy(files = it.files - old) }
+            drawingFile = null
+        } else {
+            val svg = Drawing(drawHeight, strokes).toSvg()
+            val new = runCatching { store.save(old?.name ?: "Drawing ${stamp()}.svg") { it.writeText(svg) } }.getOrElse {
+                message = Message(it.message ?: "Could not save the drawing")
+                return
+            }
+            notes.change(listOf(id), touch = true) { n -> n.copy(files = if (old in n.files) n.files.map { if (it == old) new else it } else n.files + new) }
+            drawingFile = new
+        }
+        drawingSaved = strokes
+    }
+
+    fun closeDrawing() {
+        saveDrawing()
+        screen = Screen.EDITOR
+    }
+
+    fun pause() {
+        saveNow()
+        saveDrawing()
+    }
 }

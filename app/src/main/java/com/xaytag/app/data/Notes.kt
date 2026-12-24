@@ -8,11 +8,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import com.xaytag.app.core.ATTACHMENTS
 import com.xaytag.app.core.Backup
+import com.xaytag.app.core.FileTree
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.Parsed
 import com.xaytag.app.core.cleanFolder
 import com.xaytag.app.core.inFolder
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -26,6 +30,7 @@ import kotlinx.coroutines.withContext
  * Nur vom Hauptthread benutzen. Geschrieben wird der Reihe nach im Hintergrund.
  */
 class Notes(private val context: Context) {
+    val store = Attachments(context)
     private val db = Database(context)
     @OptIn(ExperimentalCoroutinesApi::class)
     private val disk = Dispatchers.IO.limitedParallelism(1)
@@ -57,6 +62,8 @@ class Notes(private val context: Context) {
                 all = notes
                 folders = withParents(dirs + notes.map { it.folder })
                 emptyOldTrash()
+                val used = all.orEmpty().flatMapTo(HashSet()) { n -> n.files.map { it.file } }
+                write { store.clean(used) }
                 backup()
             }.onFailure { error = "Your notes could not be read: ${it.message}" }
         }
@@ -173,7 +180,7 @@ class Notes(private val context: Context) {
         backingUp = true
         backupJob = scope.launch {
             val result = runCatching {
-                withContext(disk) { Backup.run(SafTree(context, folder), notes, db.saved(), db::setSaved) }
+                withContext(disk) { Backup.run(SafTree(context, folder), notes, db.saved(), { File(store.dir, it) }, db::setSaved) }
             }
             backingUp = false
             result.onSuccess {
@@ -192,8 +199,9 @@ class Notes(private val context: Context) {
     }
 
     suspend fun importFolder(uri: Uri): String {
-        val found = withContext(Dispatchers.IO) { Backup.read(SafTree(context, uri)) }
-        return take(found.notes, found.skipped)
+        val tree = SafTree(context, uri)
+        val found = withContext(Dispatchers.IO) { Backup.read(tree) }
+        return take(found.notes, found.skipped, tree, found.files)
     }
 
     suspend fun importFiles(uris: List<Uri>): String {
@@ -208,15 +216,38 @@ class Notes(private val context: Context) {
                 }.getOrNull().also { if (it == null) skipped++ }
             }
         }
-        return take(found, skipped)
+        return take(found, skipped, null, emptyList())
     }
 
-    private fun take(found: List<Parsed>, skipped: Int): String {
+    private suspend fun take(found: List<Parsed>, skipped: Int, tree: FileTree?, files: List<List<String>>): String {
         val m = Backup.merge(all.orEmpty(), found)
-        put(m.add + m.update)
+        var missing = 0
+        // Anhänge zuerst holen, damit keine Notiz auf eine fehlende Datei zeigt.
+        val ready = withContext(Dispatchers.IO) {
+            (m.add + m.update).map { n ->
+                val own = n.files.filter { a ->
+                    val target = store.file(a)
+                    if (target.isFile) return@filter true
+                    val part = File(store.dir, a.file + ".part")
+                    runCatching {
+                        tree!!.get(listOf(ATTACHMENTS, a.file), part)
+                        if (!part.renameTo(target)) throw IOException()
+                    }.onFailure { part.delete(); missing++ }.isSuccess
+                }
+                val foreign = m.refs[n.id].orEmpty().mapNotNull { ref ->
+                    runCatching {
+                        val path = Backup.resolve(ref, n.folder, files) ?: throw IOException()
+                        store.save(path.last()) { tree!!.get(path, it) }
+                    }.onFailure { missing++ }.getOrNull()
+                }
+                n.copy(files = own + foreign)
+            }.filterNot { it.isEmpty }
+        }
+        put(ready)
         val parts = listOfNotNull(
             "${plural(m.add.size, "note")} imported", m.update.size.takeIf { it > 0 }?.let { "$it updated" },
             m.same.takeIf { it > 0 }?.let { "$it already here" }, skipped.takeIf { it > 0 }?.let { "${plural(it, "other file")} skipped" },
+            missing.takeIf { it > 0 }?.let { "${plural(it, "attachment")} not found" },
         )
         return parts.joinToString(", ")
     }

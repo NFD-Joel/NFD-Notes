@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Große Anhänge würden die Sicherung durch Android verhindern. Sie stehen in der eigenen Sicherung der App. -->
+<data-extraction-rules>
+    <cloud-backup><exclude domain="file" path="attachments/" /></cloud-backup>
+</data-extraction-rules>

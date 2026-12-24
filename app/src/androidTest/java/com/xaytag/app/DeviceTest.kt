@@ -217,6 +217,9 @@ class DeviceTest {
         sh("mkdir -p /sdcard/Documents/NotizenTest")
         put("Rezept: Brot" to "Mehl\n- [x] Wasser", "Ohne Ordner" to "Text")
         main { app.notes.change(app.notes.all!!.filter { it.title.startsWith("Rezept") }.map { it.id }) { it.copy(folder = "Küche/Backen", pinned = true) } }
+        val picture = app.notes.store.save("Brot.jpg") { it.writeBytes(jpeg(android.graphics.Color.rgb(180, 120, 60))) }
+        main { app.notes.change(app.notes.all!!.filter { it.title.startsWith("Rezept") }.map { it.id }) { it.copy(files = listOf(picture)) } }
+        val kept = app.notes.store.file(picture).readBytes()
         launch()
         tap("Set up backup")
         tap("Choose backup folder")
@@ -229,7 +232,7 @@ class DeviceTest {
         tap("Documents")
         pickFolder("NotizenTest")
         fun files() = sh("find /sdcard/Documents/NotizenTest -type f").lines().filter { it.isNotBlank() }.map { it.removePrefix("/sdcard/Documents/NotizenTest/").trim() }.sorted()
-        waitFor("Sicherung fehlt: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Ohne Ordner.md") }
+        waitFor("Sicherung fehlt: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Ohne Ordner.md", "attachments/${picture.file}") }
         see("Last backup")
         shot("09-settings")
 
@@ -237,7 +240,7 @@ class DeviceTest {
         val id = main { app.notes.all!!.single { it.title == "Ohne Ordner" }.id }
         main { app.notes.change(listOf(id), true) { it.copy(title = "Umbenannt", body = "Neu") } }
         device.pressHome()
-        waitFor("nicht aktualisiert: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Umbenannt.md") }
+        waitFor("nicht aktualisiert: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Umbenannt.md", "attachments/${picture.file}") }
         assertTrue(sh("cat /sdcard/Documents/NotizenTest/Umbenannt.md").endsWith("---\nNeu"))
 
         // Handy verloren: alles weg, aus dem Ordner zurückholen
@@ -247,6 +250,7 @@ class DeviceTest {
             app.notes.chooseBackup(null)
             app.notes.remove(app.notes.all!!.map { it.id })
         }
+        app.notes.store.dir.listFiles()!!.forEach { it.delete() }
         context.contentResolver.persistedUriPermissions.let { assertTrue(it.isEmpty()) }
         launch()
         obj("Folders").click()
@@ -258,7 +262,9 @@ class DeviceTest {
         else pickFolder("Umbenannt.md")
         see("2 notes imported")
         val after = main { app.notes.all!!.sortedBy { it.id } }
-        assertEquals(before.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified) }, after.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified) })
+        assertEquals(before.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified, it.files) }, after.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified, it.files) })
+        val photo = after.flatMap { it.files }.single()
+        assertTrue(kept.contentEquals(app.notes.store.file(photo).readBytes()))
         assertTrue(uri.toString().contains("NotizenTest"))
     }
 
@@ -269,5 +275,125 @@ class DeviceTest {
         )
         see("Seite")
         waitFor("nicht angelegt") { main { app.notes.all!!.singleOrNull() }?.body == "https://example.org" }
+    }
+
+    private fun jpeg(color: Int): ByteArray {
+        val b = android.graphics.Bitmap.createBitmap(1200, 900, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(b).apply { drawColor(color); drawCircle(900f, 300f, 150f, android.graphics.Paint().apply { this.color = android.graphics.Color.YELLOW }) }
+        return java.io.ByteArrayOutputStream().also { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+    }
+
+    private fun only() = main { app.notes.all!!.single { it.trashed == null } }
+
+    @Test fun drawAndEdit() {
+        put("Skizze" to "Text")
+        launch()
+        tap("Skizze")
+        tap("Attach")
+        tap("Drawing")
+        val area = obj("Drawing area").visibleBounds
+        fun line(x1: Int, y1: Int, x2: Int, y2: Int) = device.swipe(area.left + area.width() * x1 / 100, area.top + area.height() * y1 / 100, area.left + area.width() * x2 / 100, area.top + area.height() * y2 / 100, 30)
+        line(20, 20, 80, 20)
+        tap("Red")
+        line(20, 40, 80, 60)
+        tap("Blue")
+        line(20, 80, 80, 80)
+        tap("Undo")
+        tap("Redo")
+        shot("20-drawing")
+        tap("Eraser")
+        line(50, 10, 50, 30)
+        tap("Done")
+        waitFor("Zeichnung fehlt") { only().files.size == 1 }
+        val first = only().files.single()
+        assertEquals(2, app.notes.store.drawing(first)!!.strokes.size)
+        shot("21-attached")
+        // Wieder öffnen und weiter zeichnen
+        tap(first.name)
+        line(50, 30, 50, 70)
+        tap("Back")
+        waitFor("nicht ersetzt") { only().files.single() != first }
+        assertEquals(3, app.notes.store.drawing(only().files.single())!!.strokes.size)
+        obj(first.name).longClick()
+        tap("Remove")
+        waitFor("nicht entfernt") { only().files.isEmpty() }
+        tap("Undo")
+        waitFor("nicht zurück") { only().files.size == 1 }
+    }
+
+    @Test fun recordAndPlay() {
+        put("Ton" to "")
+        launch()
+        tap("Ton")
+        tap("Attach")
+        tap("Voice note")
+        device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile(".*permission_allow_foreground_only_button"))), 5000)?.click()
+        see("Recording")
+        Thread.sleep(2500)
+        shot("22-recording")
+        tap("Save")
+        waitFor("Aufnahme fehlt") { only().files.size == 1 }
+        val a = only().files.single()
+        assertTrue(a.name, a.name.startsWith("Voice note ") && app.notes.store.file(a).length() > 1000)
+        tap("Play")
+        waitFor("spielt nicht") { main { com.xaytag.app.data.Sound.playing } }
+        shot("23-voice")
+        waitFor("hört nicht auf") { main { com.xaytag.app.data.Sound.current } == null }
+        // App verlassen speichert die Aufnahme
+        tap("Attach")
+        tap("Voice note")
+        see("Recording")
+        Thread.sleep(1500)
+        device.pressHome()
+        waitFor("zweite Aufnahme fehlt") { only().files.size == 2 }
+    }
+
+    @Test fun sharedPictureAndViewer() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "Urlaub am See.jpg").apply { writeBytes(jpeg(android.graphics.Color.rgb(30, 100, 180))) }
+        // Über den Speicher von Android teilen, wie es die Galerie macht
+        val uri = context.contentResolver.insert(
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            android.content.ContentValues().apply { put("_display_name", "Urlaub am See.jpg"); put("mime_type", "image/jpeg") },
+        )!!
+        context.contentResolver.openOutputStream(uri)!!.use { it.write(file.readBytes()) }
+        context.startActivity(
+            Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        waitFor("Bild fehlt") { main { app.notes.all!!.singleOrNull() }?.files?.size == 1 }
+        val a = only().files.single()
+        assertTrue(a.name.startsWith("Urlaub am See"))
+        assertTrue(file.readBytes().contentEquals(app.notes.store.file(a).readBytes()))
+        tap(a.name)
+        obj("Close picture")
+        shot("24-viewer")
+        tap("Close picture")
+        tap("Back")
+        see("1 attachment")
+        shot("25-list")
+        // Notiz nur mit Bild bleibt erhalten
+        assertEquals(1, main { app.notes.all!!.size })
+        context.contentResolver.delete(uri, null, null)
+    }
+
+    @Test fun oldDatabaseUpgrades() {
+        context.deleteDatabase("old.db")
+        context.openOrCreateDatabase("old.db", 0, null).use { db ->
+            db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE gone (id TEXT PRIMARY KEY, time INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE saved (id TEXT PRIMARY KEY, path TEXT NOT NULL, rev INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO notes VALUES ('a','Alt','Inhalt','F',1,5,6,NULL,3)")
+            db.version = 1
+        }
+        val db = com.xaytag.app.data.Database(context, "old.db")
+        val n = db.notes().single()
+        assertEquals(Note("a", "Alt", "Inhalt", "F", true, 5, 6, null, 3), n)
+        val with = n.copy(files = listOf(com.xaytag.app.core.Attachment.named("x.pdf")))
+        db.put(listOf(with))
+        assertEquals(with, db.notes().single())
+        db.close()
+        context.deleteDatabase("old.db")
     }
 }

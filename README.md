@@ -1,15 +1,16 @@
 # NFD Notes
 
-Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Google-Dienste und in 0.1 ohne eine einzige Berechtigung.
+Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet und ohne Google-Dienste. Das Mikrofon wird nur für Sprachnotizen gebraucht.
 
-**Stand:** 0.1, frühe Testversion. Richte gleich die Sicherung ein.
+**Stand:** 0.2, frühe Testversion. Richte gleich die Sicherung ein.
 
 - Text mit Formatierung beim Schreiben, Checklisten, Links
+- Fotos, Videos, Dateien, Sprachnotizen und Zeichnungen als Anhang
 - Ordner mit Unterordnern, Anpinnen, Suche, Papierkorb
 - Mehrere Notizen auswählen: halten und ziehen
 - Automatische Sicherung als lesbare Markdown-Dateien in einen Ordner deiner Wahl
 - Import von Markdown- und Textdateien, auch ganze Ordner
-- Text aus anderen Apps über "Teilen" als neue Notiz
+- Text, Bilder und Dateien aus anderen Apps über "Teilen" als neue Notiz
 
 ## Installieren und aktualisieren
 
@@ -21,12 +22,13 @@ https://github.com/NFD-Joel/NFD-Notes
 
 ## Sicherung und Umzug
 
-Jede Notiz wird eine `.md`-Datei mit einem kurzen Kopf (ID, Titel, Datum). Gesichert wird beim Verlassen der App.
+Jede Notiz wird eine `.md`-Datei mit einem kurzen Kopf (ID, Titel, Datum). Anhänge liegen im Ordner `attachments`,
+Zeichnungen als normale SVG-Dateien. Gesichert wird beim Verlassen der App.
 Auf einem neuen Handy unter Settings > Import a folder den Sicherungsordner wählen. Fremde Dateien im Ordner werden nie verändert.
 
 ## Geplant
 
-0.2 Fotos, Dateien, Sprachnotizen, Zeichnungen. 0.3 Erinnerungen und gesperrte Notizen. 0.4 Abgleich mit eigenem Server (Docker).
+0.3 Erinnerungen und gesperrte Notizen. 0.4 Abgleich mit eigenem Server (Docker).
 
 ## Wo was steht
 

@@ -17,11 +17,12 @@ data class Note(
     val modified: Long,
     val trashed: Long? = null,
     val rev: Long = 1,
+    val files: List<Attachment> = emptyList(),
 ) {
-    val isEmpty get() = title.isBlank() && body.isBlank()
+    val isEmpty get() = title.isBlank() && body.isBlank() && files.isEmpty()
 
     /** Überschrift in der Liste. Ohne Titel zählt die erste Zeile mit Text. */
-    val heading: String get() = title.trim().ifEmpty { body.lineSequence().map(::plainLine).firstOrNull { it.isNotBlank() }.orEmpty() }
+    val heading: String get() = title.trim().ifEmpty { body.lineSequence().map(::plainLine).firstOrNull { it.isNotBlank() } ?: files.firstOrNull()?.name.orEmpty() }
 
     val preview: String get() {
         val lines = body.lineSequence().map(::plainLine).filter { it.isNotBlank() }
@@ -38,7 +39,7 @@ fun find(notes: List<Note>, query: String): List<Note> {
     val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return emptyList()
     return notes.filter { n ->
-        val text = "${n.title}\n${n.body}\n${n.folder}".lowercase()
+        val text = "${n.title}\n${n.body}\n${n.folder}\n${n.files.joinToString("\n") { it.name }}".lowercase()
         words.all { it in text }
     }.sortedByDescending { n -> words.count { it in n.title.lowercase() } }
 }
@@ -52,7 +53,7 @@ fun cleanFolder(path: String): String = path.split('/').map(::cleanSegment).filt
 // ---- Markdown-Datei mit Kopf, für Sicherung und Import
 
 /** Kopf im üblichen Format, den auch andere Programme lesen. Der Text darunter bleibt genau erhalten. */
-fun toMarkdown(note: Note): String = buildString {
+fun toMarkdown(note: Note, depth: Int = 0): String = buildString {
     append("---\n")
     append("id: ${note.id}\n")
     append("title: ${quote(note.title)}\n")
@@ -65,6 +66,7 @@ fun toMarkdown(note: Note): String = buildString {
     }
     append("---\n")
     append(note.body)
+    append(attachmentBlock(note.files, depth))
 }
 
 private fun quote(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
@@ -84,7 +86,7 @@ private fun time(s: String?): Long? = s?.let {
 }
 
 /** Liest eigene Sicherungen und fremde Markdown- oder Textdateien. [id] ist null, wenn die Datei nicht von hier stammt. */
-data class Parsed(val id: String?, val note: Note)
+data class Parsed(val id: String?, val note: Note, val refs: List<Ref> = emptyList())
 
 fun fromMarkdown(text: String, fileName: String, folder: String, fileTime: Long): Parsed {
     val clean = text.replace("\r\n", "\n").removePrefix("\uFEFF")
@@ -111,14 +113,17 @@ fun fromMarkdown(text: String, fileName: String, folder: String, fileTime: Long)
             body = body.substring(first.range.last + 1).trimStart('\n')
         } else title = fileName.substringBeforeLast('.')
     }
+    val (plain, files) = if (own != null) splitAttachments(body) else body to emptyList()
+    val (text2, refs) = if (own == null) takeRefs(plain) else plain to emptyList()
     val modified = time(head["modified"] ?: head["updated"]) ?: fileTime
     val trashed = if (own != null) time(head["trashed"]) else null
     return Parsed(
         own,
         Note(
-            id = own ?: java.util.UUID.randomUUID().toString(), title = title, body = body,
+            id = own ?: java.util.UUID.randomUUID().toString(), title = title, body = text2, files = files,
             folder = cleanFolder(if (trashed != null) head["folder"]?.let(::unquote).orEmpty() else folder),
             pinned = head["pinned"] == "true", created = time(head["created"]) ?: modified, modified = modified, trashed = trashed,
         ),
+        refs,
     )
 }

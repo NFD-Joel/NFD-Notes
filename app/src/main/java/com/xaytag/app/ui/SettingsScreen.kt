@@ -74,7 +74,7 @@ fun SettingsScreen(model: NotesModel) {
             }
             item {
                 Text(
-                    "Each note becomes a readable Markdown file. Copy the folder to a computer or USB stick now and then, because it is on the same phone.",
+                    "Each note becomes a readable Markdown file, with its photos and files in the \"attachments\" folder. Copy the folder to a computer or USB stick now and then, because it is on the same phone.",
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -82,7 +82,7 @@ fun SettingsScreen(model: NotesModel) {
             item {
                 ListItem(
                     { Text("Import a folder") }, Modifier.clickable { open { folderPicker.launch(null) } },
-                    supportingContent = { Text("Markdown and text files with their subfolders. Choose your backup folder to restore it.") },
+                    supportingContent = { Text("Markdown and text files with their subfolders and pictures. Choose your backup folder to restore it.") },
                 )
             }
             item { ListItem({ Text("Import files") }, Modifier.clickable { open { filePicker.launch(arrayOf("text/*", "application/octet-stream")) } }) }
@@ -99,7 +99,7 @@ fun SettingsScreen(model: NotesModel) {
                 }
             }
             item { Header("About") }
-            item { ListItem({ Text("NFD Notes ${BuildConfig.VERSION_NAME}") }, supportingContent = { Text("No permissions, no internet, no Google services") }) }
+            item { ListItem({ Text("NFD Notes ${BuildConfig.VERSION_NAME}") }, supportingContent = { Text("No internet, no Google services. The microphone is only used while you record.") }) }
         }
     }
     if (stop) ConfirmDialog("Turn off backup?", "The files already in the folder stay there.", "Turn off", onDismiss = { stop = false }) { notes.chooseBackup(null) }

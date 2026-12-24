@@ -6,12 +6,15 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.Saved
+import com.xaytag.app.core.decodeFiles
+import com.xaytag.app.core.encodeFiles
 
-class Database(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) {
+class Database(context: Context, name: String = "notes.db") : SQLiteOpenHelper(context, name, null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
-                "pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL)",
+                "pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL, " +
+                "files TEXT NOT NULL DEFAULT '')",
         )
         db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY)")
         // Merkt sich endgültig gelöschte Notizen, damit der spätere Abgleich sie nicht zurückholt.
@@ -19,7 +22,10 @@ class Database(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1
         db.execSQL("CREATE TABLE saved (id TEXT PRIMARY KEY, path TEXT NOT NULL, rev INTEGER NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        // 2: Anhänge
+        if (old < 2) db.execSQL("ALTER TABLE notes ADD COLUMN files TEXT NOT NULL DEFAULT ''")
+    }
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
@@ -30,7 +36,7 @@ class Database(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1
         generateSequence { if (c.moveToNext()) c else null }.map {
             Note(
                 it.getString(i("id")), it.getString(i("title")), it.getString(i("body")), it.getString(i("folder")), it.getInt(i("pinned")) == 1,
-                it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")),
+                it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")), decodeFiles(it.getString(i("files"))),
             )
         }.toList()
     }
@@ -41,7 +47,7 @@ class Database(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1
                 "notes", null,
                 ContentValues().apply {
                     put("id", n.id); put("title", n.title); put("body", n.body); put("folder", n.folder); put("pinned", if (n.pinned) 1 else 0)
-                    put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev)
+                    put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev); put("files", encodeFiles(n.files))
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )

@@ -1,6 +1,7 @@
 package com.xaytag.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -8,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.snapshotFlow
+import androidx.core.content.IntentCompat
 import com.xaytag.app.ui.NotesModel
 import com.xaytag.app.ui.Root
 import kotlinx.coroutines.flow.first
@@ -30,18 +32,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        model.saveNow()
+        model.pause()
     }
 
-    /** Geteilter Text aus einer anderen App. */
+    /** Geteilter Text oder Dateien aus einer anderen App. */
     private fun handle(intent: Intent) {
-        if (intent.action != Intent.ACTION_SEND) return
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(500_000) ?: return
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(500_000).orEmpty()
+        // Nur Adressen anderer Apps annehmen, nie Pfade zu eigenen Dateien.
+        val uris = (0 until (intent.clipData?.itemCount ?: 0)).mapNotNull { intent.clipData!!.getItemAt(it).uri }
+            .ifEmpty { listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)) }
+            .filter { it.scheme == "content" && it.authority != "$packageName.files" }.take(50)
+        if (text.isEmpty() && uris.isEmpty()) return
         val title = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().take(200)
         intent.action = null
         lifecycleScope.launch {
             snapshotFlow { model.notes.all }.first { it != null }
-            model.new(text, title)
+            model.new(text, title, uris)
         }
     }
 }

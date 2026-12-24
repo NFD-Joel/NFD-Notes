@@ -76,6 +76,7 @@ import com.xaytag.app.R
 import com.xaytag.app.core.Edit
 import com.xaytag.app.core.LineKind
 import com.xaytag.app.core.Look
+import com.xaytag.app.core.Note
 import com.xaytag.app.core.Shown
 import com.xaytag.app.core.checkboxAt
 import com.xaytag.app.core.indent
@@ -111,7 +112,7 @@ fun EditorScreen(model: NotesModel) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
                             DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
-                            DropdownMenuItem({ Text("Share") }, { menu = false; model.saveNow(); model.notes[note.id]?.let { share(context, listOf(it)) } })
+                            DropdownMenuItem({ Text("Share") }, { menu = false; model.saveNow(); model.notes[note.id]?.let { share(context, model.store, listOf(it)) } })
                             DropdownMenuItem({ Text("Delete") }, {
                                 menu = false
                                 model.closeEditor()
@@ -123,7 +124,7 @@ fun EditorScreen(model: NotesModel) {
             )
         },
         bottomBar = { Toolbar(model, shown) { link = true } },
-    ) { insets -> Fields(model, shown, Modifier.padding(insets)) }
+    ) { insets -> Fields(model, note, shown, Modifier.padding(insets)) }
 
     if (move) FolderDialog(model.notes.folders, { move = false }, { newFolder = true }) { model.move(setOf(note.id), it) }
     if (newFolder) NameDialog("New folder", "", "Create", "Use / for a subfolder, like Work/Ideas", { newFolder = false }) { model.move(setOf(note.id), com.xaytag.app.core.cleanFolder(it)) }
@@ -138,7 +139,7 @@ fun EditorScreen(model: NotesModel) {
 }
 
 @Composable
-private fun Fields(model: NotesModel, shown: Shown?, modifier: Modifier) {
+private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -202,6 +203,7 @@ private fun Fields(model: NotesModel, shown: Shown?, modifier: Modifier) {
                     field()
                 },
             )
+            AttachmentList(model, note)
             // Tippen unter dem Text schreibt am Ende weiter.
             Box(
                 Modifier.fillMaxWidth().heightIn(min = screen / 2).clickable(remember { MutableInteractionSource() }, null) {
@@ -233,11 +235,16 @@ private fun Toolbar(model: NotesModel, shown: Shown?, onLink: () -> Unit) {
     val at = model.body.selection
     val url = shown?.links?.firstOrNull { at.min >= it.first && at.max <= it.second }?.third
         ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("mailto:") }
+    var attach by remember { mutableStateOf(false) }
     Surface(tonalElevation = 3.dp) {
         Row(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
             if (url != null) TextButton({
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { model.message = Message("No app can open this link") }
             }) { Text("Open link") }
+            Box {
+                IconButton({ attach = true }) { Icon(painterResource(R.drawable.attach), "Attach") }
+                AttachMenu(model, attach) { attach = false }
+            }
             IconButton({ model.apply { toggleLines(it, LineKind.CHECK) } }) { Icon(painterResource(R.drawable.checklist), "Checklist") }
             IconButton({ model.apply { toggleLines(it, LineKind.BULLET) } }) { Icon(painterResource(R.drawable.bullets), "Bullet list") }
             Letter("1.", "Numbered list") { model.apply { toggleLines(it, LineKind.NUMBER) } }

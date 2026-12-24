@@ -5,7 +5,9 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import com.xaytag.app.core.FileTree
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 
 /** Der vom Nutzer gewählte Ordner. Android gibt nur genau diesen frei. */
 class SafTree(context: Context, private val tree: Uri) : FileTree {
@@ -54,7 +56,16 @@ class SafTree(context: Context, private val tree: Uri) : FileTree {
         return resolver.openInputStream(uri(doc.id))?.use { it.readBytes() } ?: throw IOException("${path.last()} can't be read")
     }
 
-    override fun write(path: List<String>, data: ByteArray) {
+    override fun write(path: List<String>, data: ByteArray) = store(path) { it.write(data) }
+
+    override fun put(path: List<String>, source: File) = store(path) { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) } }
+
+    override fun get(path: List<String>, target: File) {
+        val doc = find(path) ?: throw IOException("${path.last()} is missing")
+        (resolver.openInputStream(uri(doc.id)) ?: throw IOException("${path.last()} can't be read")).use { input -> target.outputStream().use { input.copyTo(it, 1 shl 16) } }
+    }
+
+    private fun store(path: List<String>, write: (OutputStream) -> Unit) {
         var parent = root
         path.dropLast(1).forEachIndexed { i, name ->
             val dir = find(path.subList(0, i + 1))
@@ -63,7 +74,7 @@ class SafTree(context: Context, private val tree: Uri) : FileTree {
         }
         // Dieser Typ sorgt dafür, dass Android den Namen genau so übernimmt.
         val doc = find(path) ?: create(parent, "application/octet-stream", path.last())
-        (resolver.openOutputStream(uri(doc.id), "wt") ?: throw IOException("Could not write ${path.last()}")).use { it.write(data) }
+        (resolver.openOutputStream(uri(doc.id), "wt") ?: throw IOException("Could not write ${path.last()}")).use(write)
     }
 
     override fun delete(path: List<String>) {

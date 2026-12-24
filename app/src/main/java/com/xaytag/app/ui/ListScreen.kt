@@ -1,8 +1,8 @@
 package com.xaytag.app.ui
 
-import android.content.Intent
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,10 +64,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,8 +78,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xaytag.app.R
+import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.checkCount
+import com.xaytag.app.data.Attachments
 import com.xaytag.app.data.plural
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -106,7 +111,9 @@ fun Root(model: NotesModel) {
             Screen.LIST -> ListScreen(model)
             Screen.EDITOR -> EditorScreen(model)
             Screen.SETTINGS -> SettingsScreen(model)
+            Screen.DRAWING -> DrawScreen(model)
         }
+        model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 96.dp))
     }
 }
@@ -180,7 +187,7 @@ private fun ListScreen(model: NotesModel) {
                             model.listState, contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(list, key = { it.id }) { note ->
-                                NoteRow(note, note.id in selected, place !is Place.Folder || model.searching, trash, {
+                                NoteRow(model.store, note, note.id in selected, place !is Place.Folder || model.searching, trash, {
                                     if (selected.isNotEmpty()) model.toggle(note.id)
                                     else if (trash) model.message = Message("Restore this note to open it") { model.restore(setOf(note.id)) }.copy(text = "This note is in the trash")
                                     else model.open(note.id)
@@ -254,30 +261,32 @@ private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, on
             } else {
                 TextButton({ model.pin(ids) }) { Text(if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") }
                 TextButton(onMove) { Text("Move") }
-                TextButton({ share(context, ids.mapNotNull { model.notes[it] }) }) { Text("Share") }
+                TextButton({ share(context, model.store, ids.mapNotNull { model.notes[it] }) }) { Text("Share") }
                 TextButton({ model.trash(ids) }) { Text("Delete") }
             }
         }
     }
 }
 
-fun share(context: android.content.Context, notes: List<Note>) {
+fun share(context: android.content.Context, store: Attachments, notes: List<Note>) {
     val text = notes.joinToString("\n\n---\n\n") { n -> listOf(n.title, n.body).filter { it.isNotBlank() }.joinToString("\n\n") }
     if (text.length > 200_000) return android.widget.Toast.makeText(context, "That's too much text to share at once", android.widget.Toast.LENGTH_LONG).show()
-    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    notes.singleOrNull()?.title?.takeIf { it.isNotBlank() }?.let { send.putExtra(Intent.EXTRA_SUBJECT, it) }
-    context.startActivity(Intent.createChooser(send, null))
+    val files = notes.flatMap { it.files }.filter { store.file(it).isFile }.take(100)
+    context.startActivity(store.shareIntent(files, text, notes.singleOrNull()?.title))
 }
 
 @Composable
-private fun NoteRow(note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
+private fun NoteRow(store: Attachments, note: Note, selected: Boolean, showFolder: Boolean, trash: Boolean, onClick: () -> Unit, onSelect: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val (heading, preview, checks) = remember(note) { Triple(note.heading, note.preview, checkCount(note.body)) }
-    Column(
+    val picture = note.files.firstOrNull { it.kind == FileKind.IMAGE || it.kind == FileKind.DRAWING || it.kind == FileKind.VIDEO }
+    Row(
         Modifier.fillMaxWidth()
             .background(if (selected) colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface) else colors.surfaceContainerLow, RoundedCornerShape(14.dp))
             .selectable(onClick, onSelect).padding(16.dp, 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+      Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(heading, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (note.pinned) Icon(painterResource(R.drawable.pin), "Pinned", Modifier.padding(start = 8.dp).size(16.dp), tint = colors.primary)
@@ -287,8 +296,16 @@ private fun NoteRow(note: Note, selected: Boolean, showFolder: Boolean, trash: B
         val info = listOfNotNull(
             if (trash) "Deleted ${ago(note.trashed ?: 0)}" else ago(note.modified),
             note.folder.takeIf { showFolder && it.isNotEmpty() }, checks.takeIf { it.second > 0 }?.let { "${it.first}/${it.second} done" },
+            note.files.size.takeIf { it > 0 }?.let { plural(it, "attachment") },
         ).joinToString(" · ")
         Text(info, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline)
+      }
+      if (picture != null) {
+        val image by preview(store, picture, 300)
+        Box(Modifier.padding(start = 12.dp).size(60.dp).clip(RoundedCornerShape(10.dp)).background(if (picture.kind == FileKind.DRAWING) Color.White else colors.surfaceVariant)) {
+            image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (picture.kind == FileKind.DRAWING) ContentScale.Fit else ContentScale.Crop) }
+        }
+      }
     }
 }
 

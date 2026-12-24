@@ -14,6 +14,8 @@ class LocalTree(private val root: File) : FileTree {
     override fun list(dir: List<String>) = at(dir).listFiles().orEmpty().map { FileTree.Entry(it.name, it.isDirectory, it.lastModified()) }
     override fun read(path: List<String>) = at(path).readBytes()
     override fun write(path: List<String>, data: ByteArray) = at(path).run { parentFile!!.mkdirs(); writeBytes(data) }
+    override fun put(path: List<String>, source: File) { at(path).parentFile!!.mkdirs(); source.copyTo(at(path), true) }
+    override fun get(path: List<String>, target: File) { at(path).copyTo(target, true) }
     override fun delete(path: List<String>) { at(path).delete() }
 }
 
@@ -149,7 +151,8 @@ class NotesTest {
 
     private val state = HashMap<String, Saved>()
     private fun backup(notes: List<Note>, dir: File = tmp.root) =
-        Backup.run(LocalTree(dir), notes, HashMap(state)) { id, s -> if (s == null) state.remove(id) else state[id] = s }
+        Backup.run(LocalTree(dir), notes, HashMap(state), { File(store(), it) }) { id, s -> if (s == null) state.remove(id) else state[id] = s }
+    private fun store() = File(tmp.root.parentFile, tmp.root.name + "-store").apply { mkdirs() }
     private fun files() = tmp.root.walk().filter { it.isFile }.map { it.relativeTo(tmp.root).path }.sorted().toList()
 
     @Test fun backupFollowsChanges() {
@@ -209,6 +212,74 @@ class NotesTest {
         File(tmp.root, ".obsidian").mkdirs(); File(tmp.root, ".obsidian/x.md").writeText("x")
         val f = Backup.read(LocalTree(tmp.root))
         assertEquals("Ordner/tief" to "Grüße", f.notes.single().note.let { it.folder to it.body })
-        assertEquals(2, f.skipped)
+        assertEquals(1, f.skipped)
+        assertEquals(listOf(listOf("bild.png")), f.files)
+    }
+
+    @org.junit.After fun cleanStore() { store().deleteRecursively() }
+
+    private fun attach(name: String, data: String = name) = Attachment.named(name).also { File(store(), it.file).writeText(data) }
+
+    @Test fun attachmentNames() {
+        val a = Attachment.named("Mein Foto (1) [ü].JPG")
+        assertEquals("Mein Foto (1) [ü].JPG", a.name)
+        assertTrue(a.file, Regex("[0-9a-f]{12}-Mein_Foto_1_ü\\.jpg").matches(a.file))
+        assertEquals(FileKind.IMAGE, a.kind)
+        assertEquals("file", Attachment.named("???").file.substringAfter('-'))
+        assertFalse(Attachment.named("../../x/y.txt").file.contains('/'))
+        val list = listOf(a, Attachment.named("b.m4a"))
+        assertEquals(list, decodeFiles(encodeFiles(list)))
+        assertTrue(decodeFiles("").isEmpty())
+    }
+
+    @Test fun attachmentsRoundTrip() {
+        val a = attach("Foto.jpg"); val b = attach("Plan [2].pdf"); val c = attach("Alt.jpg")
+        var one = note(1, folder = "A/B").copy(files = listOf(a, b))
+        val two = note(2, "", "").copy(files = listOf(c))
+        assertEquals("Alt.jpg", two.heading)
+        assertEquals(5, backup(listOf(one, two)))
+        val text = File(tmp.root, "A/B/T1.md").readText()
+        assertTrue(text, text.contains("![Foto.jpg](../../attachments/${a.file})") && text.contains("[Plan (2).pdf](../../attachments/${b.file})"))
+        assertTrue(File(tmp.root, "A/B/../../attachments/${a.file}").exists())
+        assertEquals(0, backup(listOf(one, two)))
+        val back = Backup.read(LocalTree(tmp.root)).notes.first { it.id == one.id }.note
+        assertEquals(one.body, back.body)
+        assertEquals(one.files.map { it.file }, back.files.map { it.file })
+        // Anhang entfernt: verschwindet auch aus der Sicherung, andere bleiben
+        one = one.copy(files = listOf(b), rev = 2)
+        assertEquals(2, backup(listOf(one, two)))
+        assertEquals(setOf(b.file, c.file), File(tmp.root, "attachments").list()!!.toSet())
+        // Fehlt die Datei auf dem Handy, bricht die Sicherung nicht ab
+        File(store(), "weg").delete()
+        backup(listOf(one, two, note(3).copy(files = listOf(Attachment("weg", "weg")))))
+        assertTrue(File(tmp.root, "T3.md").exists())
+        // Text, der nur so aussieht wie der Block
+        val odd = note(9, "x", "a\n\n<!-- attachments -->\nkein Link")
+        assertEquals(odd, fromMarkdown(toMarkdown(odd), "x.md", "", 1).note)
+    }
+
+    @Test fun foreignPictures() {
+        val (text, refs) = takeRefs("Vorher\n\n![Bild](img/a%20b.png \"T\")\n\n![[Skizze.jpg|300]]\n\n[Datei](../x.pdf) [Web](https://a.b/c.png) [Notiz](n.md) ![](https://a.b/d.png)")
+        assertEquals("Vorher\n\nDatei [Web](https://a.b/c.png) [Notiz](n.md) ![](https://a.b/d.png)", text)
+        assertEquals(listOf("img/a%20b.png", "Skizze.jpg", "../x.pdf"), refs.map { it.target })
+        val files = listOf(listOf("N", "img", "a b.png"), listOf("Medien", "skizze.JPG"), listOf("x.pdf"))
+        assertEquals(files, refs.map { Backup.resolve(it, "N", files) })
+        assertNull(Backup.resolve(Ref("../../../etc/passwd.txt", ""), "N", files))
+        assertEquals("Text ohne alles\n\n\n\nx", takeRefs("Text ohne alles\n\n\n\nx").first)
+    }
+
+    @Test fun drawings() {
+        val d = Drawing(1500f, listOf(Stroke(listOf(1.25f, 2f, 300f, 400.5f), 0xFF1155CC.toInt(), 6f), Stroke(listOf(5f, 5f), 0xFF000000.toInt(), 12f)))
+        val back = Drawing.fromSvg(d.toSvg())!!
+        assertEquals(1500f, back.height)
+        assertEquals(listOf(0xFF1155CC.toInt(), 0xFF000000.toInt()), back.strokes.map { it.color })
+        assertEquals(400.5f, back.strokes[0].points[3])
+        assertEquals(back, Drawing.fromSvg(back.toSvg()))
+        assertNull(Drawing.fromSvg("<svg viewBox=\"0 0 1000 5\"></svg>"))
+        val s = Stroke(listOf(0f, 0f, 100f, 0f), 0, 4f)
+        assertTrue(s.isHit(50f, 10f, 10f))
+        assertFalse(s.isHit(50f, 20f, 10f))
+        assertFalse(s.isHit(130f, 0f, 10f))
+        assertTrue(d.strokes[1].isHit(8f, 5f, 1f))
     }
 }
