@@ -265,6 +265,8 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun trash(ids: Set<String>) {
         selection = emptySet()
+        // Eine leere Notiz ist nach dem Schließen schon weg.
+        if (ids.none { notes[it] != null }) return
         val what = countOf(ids)
         if (Sound.current in ids.mapNotNull { notes[it]?.files?.firstOrNull()?.file }) Sound.stop()
         // Auch die laufende Aufnahme kommt so mit in den Papierkorb, statt verloren zu gehen.

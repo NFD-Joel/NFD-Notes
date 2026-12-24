@@ -211,21 +211,25 @@ fun PlayerScreen(model: NotesModel) {
                 navigationIcon = { IconButton(model::back) { Icon(painterResource(R.drawable.back), "Back") } },
                 actions = {
                     ReminderButton(model, note)
-                    if (model.canCut(file)) TextButton({ model.cut(note.id, file) }) { Text("Edit") }
                     Box {
                         IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("Rename") }, { menu = false; model.renaming = note.id })
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
-                            if (model.notes.accents) DropdownMenuItem({ Text("Color") }, { menu = false; paint = true })
-                            DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
                             DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
-                            DropdownMenuItem({ Text("Share") }, { menu = false; share(context, model.store, listOf(note)) })
-                            DropdownMenuItem({ Text("Delete") }, { menu = false; model.back(); model.trash(setOf(note.id)) })
                         }
                     }
                 },
             )
+        },
+        bottomBar = {
+            Actions {
+                if (model.canCut(file)) Action(R.drawable.cut, "Edit") { model.cut(note.id, file) }
+                if (model.notes.accents) Action(R.drawable.color, "Color") { paint = true }
+                Action(R.drawable.folder, "Move") { move = true }
+                Action(R.drawable.share, "Share") { share(context, model.store, listOf(note)) }
+                Action(R.drawable.trash, "Delete") { model.back(); model.trash(setOf(note.id)) }
+            }
         },
     ) { insets ->
         Column(Modifier.padding(insets).fillMaxSize().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {

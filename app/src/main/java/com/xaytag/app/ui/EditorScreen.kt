@@ -128,16 +128,15 @@ fun EditorScreen(model: NotesModel) {
                 title = { Text(note.folder.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = { IconButton(model::closeEditor) { Icon(painterResource(R.drawable.back), "Back") } },
                 actions = {
-                    if (model.asList) Box {
-                        IconButton({ attach = true }) { Icon(painterResource(R.drawable.attach), "Attach") }
-                        AttachMenu(model, attach) { attach = false }
-                    }
                     ReminderButton(model, note)
                     IconButton(model::undo, enabled = remember(steps) { model.history.canUndo }) { Icon(painterResource(R.drawable.undo), "Undo") }
                     IconButton(model::redo, enabled = remember(steps) { model.history.canRedo }) { Icon(painterResource(R.drawable.redo), "Redo") }
+                    IconButton({ model.closeEditor(); model.trash(setOf(note.id)) }) { Icon(painterResource(R.drawable.trash), "Delete") }
                     Box {
                         IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
+                        AttachMenu(model, attach) { attach = false }
                         DropdownMenu(menu, { menu = false }) {
+                            if (model.asList) DropdownMenuItem({ Text("Attach") }, { menu = false; attach = true })
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
                             if (model.asList && model.checks.any { it.check.done }) DropdownMenuItem({ Text("Delete done items") }, { menu = false; model.removeDone() })
                             if (model.asList) DropdownMenuItem({ Text("Show as text") }, { menu = false; model.showAsList(false) })
@@ -146,11 +145,6 @@ fun EditorScreen(model: NotesModel) {
                             DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
                             DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
                             DropdownMenuItem({ Text("Share") }, { menu = false; model.saveNow(); model.notes[note.id]?.let { share(context, model.store, listOf(it)) } })
-                            DropdownMenuItem({ Text("Delete") }, {
-                                menu = false
-                                model.closeEditor()
-                                model.trash(setOf(note.id))
-                            })
                         }
                     }
                 },

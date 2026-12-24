@@ -213,3 +213,16 @@ fun ColorDialog(current: String?, onDismiss: () -> Unit, onPick: (String) -> Uni
     confirmButton = { TextButton({ onDismiss(); onPick("") }) { Text("No color") } },
     dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
 )
+
+/** Leiste unten mit Symbol und Wort, damit nichts Wichtiges in einem Menü steckt. */
+@Composable
+fun Actions(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainerLow, content: @Composable RowScope.() -> Unit) =
+    Row(modifier.fillMaxWidth().background(color).navigationBarsPadding().padding(4.dp, 6.dp), Arrangement.SpaceEvenly, content = content)
+
+@Composable
+fun RowScope.Action(icon: Int, name: String, color: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) = Column(
+    Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    Icon(painterResource(icon), null, tint = color)
+    Text(name, Modifier.padding(top = 3.dp), color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+}

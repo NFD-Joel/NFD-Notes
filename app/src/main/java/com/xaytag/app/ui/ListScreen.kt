@@ -364,23 +364,17 @@ private fun SearchBar(model: NotesModel) {
 private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, onMove: () -> Unit, onPaint: () -> Unit, onErase: () -> Unit) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).navigationBarsPadding().padding(4.dp, 6.dp), Arrangement.SpaceEvenly) {
-        @Composable fun act(icon: Int, name: String, color: Color = colors.onSurface, work: () -> Unit) = Column(
-            Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = work).padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(painterResource(icon), null, tint = color)
-            Text(name, Modifier.padding(top = 3.dp), color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        }
+    Actions {
         if (trash) {
-            act(R.drawable.undo, "Restore") { model.restore(ids) }
-            act(R.drawable.trash, "Delete forever", colors.error, onErase)
+            Action(R.drawable.undo, "Restore") { model.restore(ids) }
+            Action(R.drawable.trash, "Delete forever", colors.error, onErase)
         } else {
-            act(R.drawable.pin, if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") { model.pin(ids) }
-            if (model.notes.accents) act(R.drawable.color, "Color", work = onPaint)
-            act(R.drawable.folder, "Move", work = onMove)
-            act(R.drawable.lock, if (ids.all { model.notes[it]?.locked == true }) "Unlock" else "Lock") { model.lock(ids) }
-            act(R.drawable.share, "Share") { model.guarded(ids) { share(context, model.store, ids.mapNotNull { model.notes[it] }) } }
-            act(R.drawable.trash, "Delete") { model.trash(ids) }
+            Action(R.drawable.pin, if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") { model.pin(ids) }
+            if (model.notes.accents) Action(R.drawable.color, "Color", onClick = onPaint)
+            Action(R.drawable.folder, "Move", onClick = onMove)
+            Action(R.drawable.lock, if (ids.all { model.notes[it]?.locked == true }) "Unlock" else "Lock") { model.lock(ids) }
+            Action(R.drawable.share, "Share") { model.guarded(ids) { share(context, model.store, ids.mapNotNull { model.notes[it] }) } }
+            Action(R.drawable.trash, "Delete") { model.trash(ids) }
         }
     }
 }

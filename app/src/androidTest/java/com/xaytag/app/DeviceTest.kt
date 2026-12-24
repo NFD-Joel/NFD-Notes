@@ -202,6 +202,11 @@ class DeviceTest {
         waitFor("Text dabei") { !device.hasObject(By.text("Nur Text")) }
         tap("Packen")
         obj("Add item")
+        // Löschen ohne Umweg über das Menü, mit Rückgängig
+        tap("Delete")
+        see("moved to trash")
+        tap("Undo")
+        see("Packen")
     }
 
     @Test fun colorsAndMarker() {
