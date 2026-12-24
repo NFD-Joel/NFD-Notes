@@ -1,0 +1,273 @@
+package com.xaytag.app
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Point
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import com.xaytag.app.core.Note
+import java.io.File
+import java.util.UUID
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class DeviceTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = inst.targetContext
+    private val app = context.applicationContext as App
+    private val device = UiDevice.getInstance(inst)
+    private val shots = File(context.filesDir, "shots").apply { mkdirs() }
+
+    @get:Rule val onFailure = object : TestWatcher() {
+        override fun failed(e: Throwable?, d: Description) {
+            device.takeScreenshot(File(shots, "FAIL-${d.methodName}.png"))
+        }
+    }
+
+    private fun <T> main(work: () -> T): T {
+        var out: T? = null
+        inst.runOnMainSync { out = work() }
+        @Suppress("UNCHECKED_CAST") return out as T
+    }
+
+    @Before fun setUp() {
+        device.pressHome()
+        waitFor("nicht geladen") { main { app.notes.all } != null }
+        main {
+            app.notes.chooseBackup(null)
+            app.notes.remove(app.notes.all!!.map { it.id })
+            app.notes.folders.toList().forEach(app.notes::removeFolder)
+        }
+    }
+
+    private fun waitFor(what: String, ok: () -> Boolean) {
+        repeat(60) { if (ok()) return else Thread.sleep(250) }
+        throw AssertionError(what)
+    }
+
+    private fun launch() {
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        see("NFD Notes")
+    }
+
+    private fun shot(name: String) {
+        device.waitForIdle()
+        Thread.sleep(700)
+        device.takeScreenshot(File(shots, "$name.png"))
+    }
+
+    /** Beschriftungen nur aus der App selbst, denn auch Androids Zurück-Knopf heißt "Back". */
+    private fun obj(text: String): UiObject2 {
+        repeat(40) {
+            (device.findObject(By.text(text)) ?: device.findObject(By.desc(text).pkg(context.packageName)))?.let { return it }
+            Thread.sleep(200)
+        }
+        throw AssertionError("'$text' nicht gefunden")
+    }
+    private fun tap(text: String) {
+        repeat(4) {
+            try {
+                obj(text).click()
+                device.waitForIdle()
+                return
+            } catch (_: StaleObjectException) {
+            }
+        }
+    }
+    private fun see(text: String) = assertTrue("'$text' nicht sichtbar", device.wait(Until.hasObject(By.textContains(text)), 10_000))
+    private fun field(i: Int) = device.wait(Until.findObjects(By.clazz("android.widget.EditText")), 8000).sortedBy { it.visibleBounds.top }[i]
+    private fun body() = main { app.notes.all!!.first { it.trashed == null } }.body
+    private fun keys(text: String) {
+        inst.sendStringSync(text)
+        device.waitForIdle()
+    }
+    private fun enter() {
+        device.pressEnter()
+        device.waitForIdle()
+    }
+    private fun put(vararg n: Pair<String, String>) = main {
+        app.notes.put(n.mapIndexed { i, (t, b) -> Note(UUID.randomUUID().toString(), t, b, created = 1000, modified = System.currentTimeMillis() - i * 3_600_000L) })
+    }
+
+    @Test fun writeAndCheck() {
+        launch()
+        see("No notes yet")
+        tap("New note")
+        field(0).text = "Einkauf"
+        field(1).click()
+        tap("Checklist")
+        keys("Milch")
+        enter()
+        keys("Brot")
+        enter()
+        enter()
+        tap("Bold")
+        keys("wichtig")
+        waitFor("falscher Text: ${body()}") { body() == "- [ ] Milch\n- [ ] Brot\n**wichtig**" }
+        shot("01-editor")
+        // Kästchen antippen
+        val f = field(1).visibleBounds
+        device.pressBack()
+        Thread.sleep(800)
+        val g = field(1).visibleBounds
+        device.click(g.left + 18, g.top + (g.height() / 3) / 2)
+        waitFor("nicht abgehakt: ${body()} $f $g") { body().startsWith("- [x] Milch\n- [ ] Brot") }
+        shot("02-checked")
+        tap("Undo")
+        waitFor("nicht rückgängig") { body().startsWith("- [ ] Milch") }
+        tap("Redo")
+        waitFor("nicht wiederholt") { body().startsWith("- [x] Milch") }
+        tap("Back")
+        see("Einkauf")
+        see("1/2 done")
+        // Nichts bleibt von einer leeren Notiz
+        tap("New note")
+        tap("Back")
+        waitFor("leere Notiz blieb") { main { app.notes.all!!.size } == 1 }
+        // Nach einem Neustart der Datenbank ist alles noch da
+        waitFor("nicht gespeichert") { com.xaytag.app.data.Database(context).notes().single().body.startsWith("- [x] Milch") }
+    }
+
+    @Test fun lookOfFormatting() {
+        put(
+            "Alles auf einmal" to "# Überschrift\n## Kleiner\nEin **fetter**, _kursiver_ und ~~alter~~ Text mit `code`.\n\n- [x] erledigt\n- [ ] offen\n  - Unterpunkt\n1. eins\n2. zwei\n> Ein Zitat\n\n[Link](https://example.org)",
+        )
+        launch()
+        shot("03-list")
+        tap("Alles auf einmal")
+        shot("04-formatting")
+    }
+
+    @Test fun foldersSearchAndDrag() {
+        put("Eins" to "Apfel", "Zwei" to "Birne", "Drei" to "Kirsche", "Vier" to "Apfelkuchen", "Fünf" to "Pflaume")
+        launch()
+        fun mid(t: String): Point = obj(t).visibleCenter
+        val a = mid("Eins"); val b = mid("Drei")
+        device.drag(a.x, a.y, b.x, b.y, 40)
+        see("3 selected")
+        shot("05-drag")
+        tap("Move")
+        tap("New folder")
+        field(0).text = "Arbeit/Ideen"
+        tap("Create")
+        see("Moved to Arbeit/Ideen")
+        obj("Folders").click()
+        see("All notes")
+        shot("06-folders")
+        tap("Ideen")
+        see("Zwei")
+        assertFalse(device.hasObject(By.text("Vier")))
+        tap("Search")
+        field(0).text = "apfel"
+        see("Vier")
+        see("Eins")
+        assertTrue(device.wait(Until.gone(By.text("Zwei")), 5000))
+        shot("07-search")
+        tap("Back")
+        obj("Eins").longClick()
+        see("1 selected")
+        tap("Delete")
+        see("moved to trash")
+        tap("Undo")
+        see("Eins")
+        obj("Eins").longClick()
+        tap("Delete")
+        assertTrue(device.wait(Until.gone(By.text("Eins")), 5000))
+        obj("Folders").click()
+        tap("Trash")
+        obj("Eins").longClick()
+        tap("Restore")
+        assertEquals("Arbeit/Ideen", main { app.notes.all!!.single { it.title == "Eins" && it.trashed == null } }.folder)
+        // Ordner entfernen löscht keine Notiz
+        main { app.notes.removeFolder("Arbeit") }
+        assertEquals(5, main { app.notes.all!!.count { it.folder.isEmpty() && it.trashed == null } })
+    }
+
+    private fun pickFolder(name: String) {
+        // Ordnerauswahl von Android: Unterordner öffnen und freigeben
+        val target = device.wait(Until.findObject(By.text(name)), 10_000) ?: throw AssertionError("Ordner $name nicht in der Auswahl")
+        target.click()
+        device.waitForIdle()
+        Thread.sleep(1500)
+        shot("08-picker")
+        val use = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("use this folder", java.util.regex.Pattern.CASE_INSENSITIVE))), 8000)
+            ?: throw AssertionError("Knopf fehlt")
+        use.click()
+        (device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("allow", java.util.regex.Pattern.CASE_INSENSITIVE))), 8000) ?: throw AssertionError("Erlauben fehlt")).click()
+        device.waitForIdle()
+    }
+
+    private fun sh(command: String) = device.executeShellCommand(command)
+
+    @Test fun backupAndRestore() {
+        sh("rm -rf /sdcard/Documents/NotizenTest")
+        sh("mkdir -p /sdcard/Documents/NotizenTest")
+        put("Rezept: Brot" to "Mehl\n- [x] Wasser", "Ohne Ordner" to "Text")
+        main { app.notes.change(app.notes.all!!.filter { it.title.startsWith("Rezept") }.map { it.id }) { it.copy(folder = "Küche/Backen", pinned = true) } }
+        launch()
+        tap("Set up backup")
+        tap("Choose backup folder")
+        // Die Auswahl startet irgendwo: über das Menü zum Speicher, dann Documents
+        if (device.wait(Until.findObject(By.text("Documents")), 6000) == null) {
+            device.findObject(By.desc("Show roots"))?.click()
+            Thread.sleep(1000)
+            device.findObjects(By.pkg("com.android.documentsui")).firstOrNull { it.text?.contains("Android") == true || it.text?.contains("sdk") == true }?.click()
+        }
+        tap("Documents")
+        pickFolder("NotizenTest")
+        fun files() = sh("find /sdcard/Documents/NotizenTest -type f").lines().filter { it.isNotBlank() }.map { it.removePrefix("/sdcard/Documents/NotizenTest/").trim() }.sorted()
+        waitFor("Sicherung fehlt: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Ohne Ordner.md") }
+        see("Last backup")
+        shot("09-settings")
+
+        // Ändern, App verlassen: sichert von selbst
+        val id = main { app.notes.all!!.single { it.title == "Ohne Ordner" }.id }
+        main { app.notes.change(listOf(id), true) { it.copy(title = "Umbenannt", body = "Neu") } }
+        device.pressHome()
+        waitFor("nicht aktualisiert: ${files()}") { files() == listOf("Küche/Backen/Rezept Brot.md", "Umbenannt.md") }
+        assertTrue(sh("cat /sdcard/Documents/NotizenTest/Umbenannt.md").endsWith("---\nNeu"))
+
+        // Handy verloren: alles weg, aus dem Ordner zurückholen
+        val uri = main { app.notes.backupFolder!! }
+        val before = main { app.notes.all!!.sortedBy { it.id } }
+        main {
+            app.notes.chooseBackup(null)
+            app.notes.remove(app.notes.all!!.map { it.id })
+        }
+        context.contentResolver.persistedUriPermissions.let { assertTrue(it.isEmpty()) }
+        launch()
+        obj("Folders").click()
+        tap("Settings")
+        tap("Import a folder")
+        Thread.sleep(1500)
+        if (!device.hasObject(By.text(java.util.regex.Pattern.compile("use this folder", java.util.regex.Pattern.CASE_INSENSITIVE)))) tap("Documents")
+        if (device.hasObject(By.text("NotizenTest")) && !device.hasObject(By.textContains("Umbenannt"))) pickFolder("NotizenTest")
+        else pickFolder("Umbenannt.md")
+        see("2 notes imported")
+        val after = main { app.notes.all!!.sortedBy { it.id } }
+        assertEquals(before.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified) }, after.map { listOf(it.id, it.title, it.body, it.folder, it.pinned, it.modified) })
+        assertTrue(uri.toString().contains("NotizenTest"))
+    }
+
+    @Test fun sharedText() {
+        context.startActivity(
+            Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Seite")
+                .putExtra(Intent.EXTRA_TEXT, "https://example.org").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        see("Seite")
+        waitFor("nicht angelegt") { main { app.notes.all!!.singleOrNull() }?.body == "https://example.org" }
+    }
+}

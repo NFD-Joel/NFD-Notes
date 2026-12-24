@@ -1,0 +1,124 @@
+package com.xaytag.app.core
+
+import java.time.Instant
+import java.time.format.DateTimeParseException
+
+/**
+ * Eine Notiz. [id] bleibt für immer gleich und [rev] zählt jede Änderung, damit ein späterer Abgleich
+ * mit dem Server weiß, was neu ist. [folder] ist ein Pfad wie "Arbeit/Projekte", leer heißt: kein Ordner.
+ */
+data class Note(
+    val id: String,
+    val title: String = "",
+    val body: String = "",
+    val folder: String = "",
+    val pinned: Boolean = false,
+    val created: Long,
+    val modified: Long,
+    val trashed: Long? = null,
+    val rev: Long = 1,
+) {
+    val isEmpty get() = title.isBlank() && body.isBlank()
+
+    /** Überschrift in der Liste. Ohne Titel zählt die erste Zeile mit Text. */
+    val heading: String get() = title.trim().ifEmpty { body.lineSequence().map(::plainLine).firstOrNull { it.isNotBlank() }.orEmpty() }
+
+    val preview: String get() {
+        val lines = body.lineSequence().map(::plainLine).filter { it.isNotBlank() }
+        return (if (title.isBlank()) lines.drop(1) else lines).take(4).joinToString("  ").take(200)
+    }
+}
+
+/** Angepinnte zuerst, dann die zuletzt geänderten. */
+val NOTE_ORDER: Comparator<Note> = compareByDescending<Note> { it.pinned }.thenByDescending { it.modified }.thenBy { it.id }
+
+fun inFolder(folder: String, parent: String) = folder == parent || folder.startsWith("$parent/")
+
+fun find(notes: List<Note>, query: String): List<Note> {
+    val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    return notes.filter { n ->
+        val text = "${n.title}\n${n.body}\n${n.folder}".lowercase()
+        words.all { it in text }
+    }.sortedByDescending { n -> words.count { it in n.title.lowercase() } }
+}
+
+/** Ordnername ohne Zeichen, die auf Speicherkarten oder unter Windows nicht gehen. */
+fun cleanSegment(name: String): String =
+    name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f\\u007f]"), " ").replace(Regex("\\s+"), " ").trim().trim('.').take(80).trim()
+
+fun cleanFolder(path: String): String = path.split('/').map(::cleanSegment).filter { it.isNotEmpty() }.joinToString("/")
+
+// ---- Markdown-Datei mit Kopf, für Sicherung und Import
+
+/** Kopf im üblichen Format, den auch andere Programme lesen. Der Text darunter bleibt genau erhalten. */
+fun toMarkdown(note: Note): String = buildString {
+    append("---\n")
+    append("id: ${note.id}\n")
+    append("title: ${quote(note.title)}\n")
+    append("created: ${Instant.ofEpochMilli(note.created)}\n")
+    append("modified: ${Instant.ofEpochMilli(note.modified)}\n")
+    if (note.pinned) append("pinned: true\n")
+    if (note.trashed != null) {
+        append("trashed: ${Instant.ofEpochMilli(note.trashed)}\n")
+        append("folder: ${quote(note.folder)}\n")
+    }
+    append("---\n")
+    append(note.body)
+}
+
+private fun quote(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
+private fun unquote(s: String): String {
+    val t = s.trim()
+    if (t.length >= 2 && t.first() == '"' && t.last() == '"') return t.substring(1, t.length - 1).replace(Regex("\\\\(.)")) { it.groupValues[1] }
+    if (t.length >= 2 && t.first() == '\'' && t.last() == '\'') return t.substring(1, t.length - 1).replace("''", "'")
+    return t
+}
+
+private fun time(s: String?): Long? = s?.let {
+    try {
+        Instant.parse(it.trim()).toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        null
+    }
+}
+
+/** Liest eigene Sicherungen und fremde Markdown- oder Textdateien. [id] ist null, wenn die Datei nicht von hier stammt. */
+data class Parsed(val id: String?, val note: Note)
+
+fun fromMarkdown(text: String, fileName: String, folder: String, fileTime: Long): Parsed {
+    val clean = text.replace("\r\n", "\n").removePrefix("\uFEFF")
+    val head = HashMap<String, String>()
+    var body = clean
+    if (clean.startsWith("---\n")) {
+        val end = clean.indexOf("\n---\n", 3)
+        val last = clean.length - 4
+        val stop = if (end >= 0) end else if (last >= 3 && clean.endsWith("\n---")) last else -1
+        val lines = if (stop >= 0) clean.substring(4, maxOf(4, stop)).split('\n') else emptyList()
+        // Nur ein echter Kopf aus "name: wert", keine Trennlinie im Text.
+        if (stop >= 0 && lines.isNotEmpty() && lines.all { it.isBlank() || Regex("^\\s*[\\w-]+\\s*:.*|^\\s*-\\s.*|^\\s+.*").matches(it) }) {
+            lines.forEach { l -> l.indexOf(':').takeIf { it > 0 }?.let { head[l.substring(0, it).trim().lowercase()] = l.substring(it + 1).trim() } }
+            body = clean.substring(minOf(clean.length, stop + 5))
+        }
+    }
+    val own = head["id"]?.takeIf { runCatching { java.util.UUID.fromString(it) }.isSuccess }
+    var title = head["title"]?.let(::unquote).orEmpty()
+    if (own == null && title.isEmpty()) {
+        // Fremde Dateien: erste Überschrift wird der Titel, sonst der Dateiname.
+        val first = Regex("^\\s*# +(.+?)\\s*#*\\s*(\\n|$)").find(body)
+        if (first != null) {
+            title = first.groupValues[1]
+            body = body.substring(first.range.last + 1).trimStart('\n')
+        } else title = fileName.substringBeforeLast('.')
+    }
+    val modified = time(head["modified"] ?: head["updated"]) ?: fileTime
+    val trashed = if (own != null) time(head["trashed"]) else null
+    return Parsed(
+        own,
+        Note(
+            id = own ?: java.util.UUID.randomUUID().toString(), title = title, body = body,
+            folder = cleanFolder(if (trashed != null) head["folder"]?.let(::unquote).orEmpty() else folder),
+            pinned = head["pinned"] == "true", created = time(head["created"]) ?: modified, modified = modified, trashed = trashed,
+        ),
+    )
+}

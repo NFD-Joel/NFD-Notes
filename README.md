@@ -1,42 +1,36 @@
-# App-Vorlage
+# NFD Notes
 
-Grundgerüst für eigene Android-Apps: läuft auf GrapheneOS, wird von GitHub gebaut und über Obtainium aktualisiert.
-Kotlin und Jetpack Compose, ab Android 10, keine Google-Dienste.
+Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Google-Dienste und in 0.1 ohne eine einzige Berechtigung.
 
-## Neue App anlegen
+**Stand:** 0.1, frühe Testversion. Richte gleich die Sicherung ein.
 
-1. Oben auf **Use this template > Create a new repository**, Sichtbarkeit **Public**.
-2. In `app.properties` Name und ID eintragen.
-3. Signaturschlüssel erzeugen (Linux, einmal pro App):
-   ```bash
-   git clone https://github.com/NFD-Joel/MeineApp && cd MeineApp
-   scripts/new-key.sh NFD-Joel/MeineApp
-   ```
-   Ist `gh` angemeldet, setzt das Skript die Secrets selbst, sonst zeigt es sie an.
-   Danach den Ordner `~/app-keys` sichern. Ohne Schlüssel sind keine Updates mehr möglich.
-4. Auf `main` pushen, oder unter Actions den Lauf neu starten. Jeder Push auf `main` ergibt ein neues Release,
-   andere Branches werden nur gebaut und getestet.
+- Text mit Formatierung beim Schreiben, Checklisten, Links
+- Ordner mit Unterordnern, Anpinnen, Suche, Papierkorb
+- Mehrere Notizen auswählen: halten und ziehen
+- Automatische Sicherung als lesbare Markdown-Dateien in einen Ordner deiner Wahl
+- Import von Markdown- und Textdateien, auch ganze Ordner
+- Text aus anderen Apps über "Teilen" als neue Notiz
 
-Diese README danach durch eine eigene ersetzen.
+## Installieren und aktualisieren
 
-## Installieren (Text für die README der App)
-
-In [Obtainium](https://github.com/ImranR98/Obtainium) "Add App" wählen und die Adresse des Repos eintragen:
+In [Obtainium](https://github.com/ImranR98/Obtainium) "Add App" wählen und diese Adresse eintragen:
 
 ```
-https://github.com/NFD-Joel/MeineApp
+https://github.com/NFD-Joel/NFD-Notes
 ```
 
-## Regeln
+## Sicherung und Umzug
 
-- Die `id` und der Schlüssel bleiben nach dem ersten Release für immer gleich.
-- `.github/workflows/build.yml` nicht umbenennen, sonst beginnt die Versionsnummer wieder bei 1.
-- Neue Berechtigung: in `AndroidManifest.xml` eintragen und in `app.properties` erlauben. Sonst bricht der Build ab.
-- Kein Firebase, keine Play Services, möglichst keine Bibliotheken mit nativem Code.
-- Auf GrapheneOS lassen sich Netzwerk und Sensoren pro App sperren. Das muss die App ohne Absturz verkraften.
+Jede Notiz wird eine `.md`-Datei mit einem kurzen Kopf (ID, Titel, Datum). Gesichert wird beim Verlassen der App.
+Auf einem neuen Handy unter Settings > Import a folder den Sicherungsordner wählen. Fremde Dateien im Ordner werden nie verändert.
+
+## Geplant
+
+0.2 Fotos, Dateien, Sprachnotizen, Zeichnungen. 0.3 Erinnerungen und gesperrte Notizen. 0.4 Abgleich mit eigenem Server (Docker).
 
 ## Wo was steht
 
+- `core/`: Bearbeiten, Format, Sicherung. Ohne Android, mit Tests
+- `data/`: Datenbank und gewählter Ordner
+- `ui/`: Bildschirme
 - `app.properties`: Name, ID, Version, erlaubte Berechtigungen
-- `app/src/main/java/com/xaytag/app/`: Code
-- `app/src/main/res/drawable/ic_fg.xml`, `ic_bg.xml`: Icon

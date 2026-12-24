@@ -1,0 +1,93 @@
+package com.xaytag.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.xaytag.app.core.Note
+import com.xaytag.app.core.Saved
+
+class Database(context: Context) : SQLiteOpenHelper(context, "notes.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder TEXT NOT NULL, " +
+                "pinned INTEGER NOT NULL, created INTEGER NOT NULL, modified INTEGER NOT NULL, trashed INTEGER, rev INTEGER NOT NULL)",
+        )
+        db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY)")
+        // Merkt sich endgültig gelöschte Notizen, damit der spätere Abgleich sie nicht zurückholt.
+        db.execSQL("CREATE TABLE gone (id TEXT PRIMARY KEY, time INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE saved (id TEXT PRIMARY KEY, path TEXT NOT NULL, rev INTEGER NOT NULL)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.enableWriteAheadLogging()
+    }
+
+    fun notes(): List<Note> = readableDatabase.query("notes", null, null, null, null, null, null).use { c ->
+        fun i(name: String) = c.getColumnIndexOrThrow(name)
+        generateSequence { if (c.moveToNext()) c else null }.map {
+            Note(
+                it.getString(i("id")), it.getString(i("title")), it.getString(i("body")), it.getString(i("folder")), it.getInt(i("pinned")) == 1,
+                it.getLong(i("created")), it.getLong(i("modified")), if (it.isNull(i("trashed"))) null else it.getLong(i("trashed")), it.getLong(i("rev")),
+            )
+        }.toList()
+    }
+
+    fun put(list: List<Note>) = change { db ->
+        list.forEach { n ->
+            db.insertWithOnConflict(
+                "notes", null,
+                ContentValues().apply {
+                    put("id", n.id); put("title", n.title); put("body", n.body); put("folder", n.folder); put("pinned", if (n.pinned) 1 else 0)
+                    put("created", n.created); put("modified", n.modified); put("trashed", n.trashed); put("rev", n.rev)
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            db.delete("gone", "id=?", arrayOf(n.id))
+        }
+    }
+
+    fun remove(ids: Collection<String>) = change { db ->
+        ids.forEach { id ->
+            db.delete("notes", "id=?", arrayOf(id))
+            db.insertWithOnConflict("gone", null, ContentValues().apply { put("id", id); put("time", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun folders(): List<String> = readableDatabase.rawQuery("SELECT path FROM folders", null).use { c ->
+        generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList()
+    }
+
+    fun setFolders(paths: Collection<String>) = change { db ->
+        db.delete("folders", null, null)
+        paths.forEach { db.insertWithOnConflict("folders", null, ContentValues().apply { put("path", it) }, SQLiteDatabase.CONFLICT_IGNORE) }
+    }
+
+    fun saved(): Map<String, Saved> = readableDatabase.rawQuery("SELECT id, path, rev FROM saved", null).use { c ->
+        generateSequence { if (c.moveToNext()) c.getString(0) to Saved(c.getString(1), c.getLong(2)) else null }.toMap()
+    }
+
+    fun setSaved(id: String, saved: Saved?) {
+        if (saved == null) writableDatabase.delete("saved", "id=?", arrayOf(id))
+        else writableDatabase.insertWithOnConflict(
+            "saved", null, ContentValues().apply { put("id", id); put("path", saved.path); put("rev", saved.rev) }, SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun clearSaved() {
+        writableDatabase.delete("saved", null, null)
+    }
+
+    private fun change(work: (SQLiteDatabase) -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            work(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+}
