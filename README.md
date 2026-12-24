@@ -2,11 +2,13 @@
 
 Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet und ohne Google-Dienste. Das Mikrofon wird nur für Aufnahmen gebraucht.
 
-**Stand:** 0.3, frühe Testversion. Richte gleich die Sicherung ein.
+**Stand:** 0.4, frühe Testversion. Richte gleich die Sicherung ein.
 
 - Text mit Formatierung beim Schreiben, Checklisten, Links
 - Sprachrekorder: Aufnahmen liegen als eigene Einträge in denselben Ordnern, auch bei ausgeschaltetem Bildschirm. Oder direkt in einer Notiz. Schneiden ohne Qualitätsverlust
 - Fotos, Videos, Dateien und Zeichnungen als Anhang
+- Erinnerungen, auch wiederholt
+- Einzelne Notizen und Aufnahmen sperren: Fingerabdruck oder PIN des Handys, in der Sicherung nur verschlüsselt mit eigenem Passwort
 - Ordner mit Unterordnern, Anpinnen, Suche, Papierkorb
 - Mehrere Notizen auswählen: halten und ziehen
 - Automatische Sicherung als lesbare Markdown-Dateien in einen Ordner deiner Wahl
@@ -30,7 +32,7 @@ Auf einem neuen Handy unter Settings > Import a folder den Sicherungsordner wäh
 
 ## Geplant
 
-0.4 Erinnerungen und gesperrte Notizen. 0.5 Abgleich mit eigenem Server (Docker).
+0.5 Abgleich mit eigenem Server (Docker).
 
 ## Wo was steht
 

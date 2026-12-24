@@ -20,8 +20,16 @@ data class Note(
     val files: List<Attachment> = emptyList(),
     /** Aufnahme statt Notiz: genau eine Tondatei, kein Text. Liegt aber in denselben Ordnern. */
     val recording: Boolean = false,
+    /** Nur mit Fingerabdruck oder PIN zu öffnen. */
+    val locked: Boolean = false,
+    /** Erinnerung. Ohne Wiederholung bleibt sie nach dem Termin stehen, bis sie erledigt ist. */
+    val remind: Long? = null,
+    val repeat: String = "",
 ) {
     val isEmpty get() = title.isBlank() && body.isBlank() && files.isEmpty()
+
+    /** Titel, der auch ohne Entsperren zu sehen ist. Nie etwas aus dem Text. */
+    val publicTitle get() = if (!locked) heading else title.trim().ifEmpty { if (recording) "Locked recording" else "Locked note" }
 
     /** Überschrift in der Liste. Ohne Titel zählt die erste Zeile mit Text. */
     val heading: String get() = title.trim().ifEmpty { body.lineSequence().map(::plainLine).firstOrNull { it.isNotBlank() } ?: files.firstOrNull()?.name.orEmpty() }
@@ -53,7 +61,8 @@ fun find(notes: List<Note>, query: String): List<Note> {
     val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return emptyList()
     return notes.filter { n ->
-        val text = "${n.title}\n${n.body}\n${n.folder}\n${n.files.joinToString("\n") { it.name }}".lowercase()
+        // Bei gesperrten verrät die Suche nicht, was darin steht.
+        val text = if (n.locked) "${n.title}\n${n.folder}".lowercase() else "${n.title}\n${n.body}\n${n.folder}\n${n.files.joinToString("\n") { it.name }}".lowercase()
         words.all { it in text }
     }.sortedByDescending { n -> words.count { it in n.title.lowercase() } }
 }
@@ -67,7 +76,8 @@ fun cleanFolder(path: String): String = path.split('/').map(::cleanSegment).filt
 // ---- Markdown-Datei mit Kopf, für Sicherung und Import
 
 /** Kopf im üblichen Format, den auch andere Programme lesen. Der Text darunter bleibt genau erhalten. */
-fun toMarkdown(note: Note, depth: Int = 0): String = buildString {
+/** [full]: mit allem, was sonst schon am Platz der Datei zu erkennen ist. */
+fun toMarkdown(note: Note, depth: Int = 0, full: Boolean = false): String = buildString {
     append("---\n")
     append("id: ${note.id}\n")
     append("title: ${quote(note.title)}\n")
@@ -76,8 +86,11 @@ fun toMarkdown(note: Note, depth: Int = 0): String = buildString {
     if (note.pinned) append("pinned: true\n")
     if (note.trashed != null) {
         append("trashed: ${Instant.ofEpochMilli(note.trashed)}\n")
-        append("folder: ${quote(note.folder)}\n")
     }
+    if (note.trashed != null || full) append("folder: ${quote(note.folder)}\n")
+    if (full && note.recording) append("recording: true\n")
+    if (note.remind != null) append("remind: ${Instant.ofEpochMilli(note.remind)}\n")
+    if (note.remind != null && note.repeat.isNotEmpty()) append("repeat: ${note.repeat}\n")
     append("---\n")
     append(note.body)
     append(attachmentBlock(note.files, depth))
@@ -131,12 +144,14 @@ fun fromMarkdown(text: String, fileName: String, folder: String, fileTime: Long)
     val (text2, refs) = if (own == null) takeRefs(plain) else plain to emptyList()
     val modified = time(head["modified"] ?: head["updated"]) ?: fileTime
     val trashed = if (own != null) time(head["trashed"]) else null
+    val remind = if (own != null) time(head["remind"]) else null
     return Parsed(
         own,
         Note(
             id = own ?: java.util.UUID.randomUUID().toString(), title = title, body = text2, files = files,
-            folder = cleanFolder(if (trashed != null) head["folder"]?.let(::unquote).orEmpty() else folder),
+            folder = cleanFolder(if (own != null) head["folder"]?.let(::unquote) ?: folder else folder),
             pinned = head["pinned"] == "true", created = time(head["created"]) ?: modified, modified = modified, trashed = trashed,
+            recording = own != null && head["recording"] == "true", remind = remind, repeat = if (remind != null) cleanRepeat(head["repeat"].orEmpty()) else "",
         ),
         refs,
     )

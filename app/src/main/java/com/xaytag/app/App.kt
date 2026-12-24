@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import com.xaytag.app.data.Notes
 import com.xaytag.app.data.Recorder
+import com.xaytag.app.data.Reminders
 
 /** Sichert, sobald man die App verlässt. */
 class App : Application(), Application.ActivityLifecycleCallbacks {
@@ -12,13 +13,20 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
         private set
     lateinit var recorder: Recorder
         private set
+    lateinit var reminders: Reminders
+        private set
     private var visible = 0
 
     override fun onCreate() {
         super.onCreate()
         notes = Notes(this)
         recorder = Recorder(this, notes)
-        notes.onLoaded = recorder::recover
+        reminders = Reminders(this, notes)
+        notes.onChanged = reminders::plan
+        notes.onLoaded = {
+            recorder.recover()
+            reminders.fire()
+        }
         registerActivityLifecycleCallbacks(this)
     }
 

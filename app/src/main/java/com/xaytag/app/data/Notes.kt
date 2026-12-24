@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,10 +14,15 @@ import com.xaytag.app.core.Backup
 import com.xaytag.app.core.FileTree
 import com.xaytag.app.core.Note
 import com.xaytag.app.core.Parsed
+import com.xaytag.app.core.Sealed
+import com.xaytag.app.core.Secret
+import com.xaytag.app.core.WrongPassword
 import com.xaytag.app.core.cleanFolder
 import com.xaytag.app.core.inFolder
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,6 +64,21 @@ class Notes(private val context: Context) {
     /** Ist die App gerade zu sehen? */
     var visible = false
     var onLoaded: () -> Unit = {}
+    /** Nach jeder Änderung, für die Erinnerungen. */
+    var onChanged: () -> Unit = {}
+    /** Fertig, sobald die Notizen gelesen sind. */
+    val ready = CompletableDeferred<Unit>()
+
+    /** Schlüssel für Gesperrtes in der Sicherung. Das Passwort selbst wird nicht gespeichert. */
+    var secret by mutableStateOf(readSecret())
+        private set
+    /** Verschlüsselte Einträge aus einem Import, die noch auf ihr Passwort warten. */
+    var waiting by mutableStateOf<Waiting?>(null)
+
+    class Waiting(val tree: FileTree, val paths: List<List<String>>)
+
+    /** Wartet, bis alles bisher Geänderte auf dem Speicher ist. */
+    suspend fun flush() = withContext(disk) {}
 
     init {
         scope.launch {
@@ -67,6 +88,7 @@ class Notes(private val context: Context) {
                 emptyOldTrash()
                 val used = all.orEmpty().flatMapTo(HashSet()) { n -> n.files.map { it.file } }
                 write { store.clean(used) }
+                ready.complete(Unit)
                 onLoaded()
                 backup()
             }.onFailure { error = "Your notes could not be read: ${it.message}" }
@@ -99,6 +121,7 @@ class Notes(private val context: Context) {
             db.put(changed)
             if (newDirs) db.setFolders(dirs)
         }
+        onChanged()
     }
 
     /** [touch]: Inhalt geändert, die Notiz rückt nach oben. */
@@ -114,6 +137,7 @@ class Notes(private val context: Context) {
         val set = ids.toSet()
         all = all.orEmpty().filterNot { it.id in set }
         write { db.remove(set) }
+        onChanged()
     }
 
     fun keepTrash(days: Int) {
@@ -181,10 +205,11 @@ class Notes(private val context: Context) {
         val folder = backupFolder ?: return
         val notes = all ?: return
         if (backupJob?.isActive == true) return
+        val key = secret
         backingUp = true
         backupJob = scope.launch {
             val result = runCatching {
-                withContext(disk) { Backup.run(SafTree(context, folder), notes, db.saved(), { File(store.dir, it) }, db::setSaved) }
+                withContext(disk) { Backup.run(SafTree(context, folder), notes, db.saved(), { File(store.dir, it) }, key, File(context.cacheDir, "sealed.tmp"), db::setSaved) }
             }
             backingUp = false
             result.onSuccess {
@@ -192,7 +217,7 @@ class Notes(private val context: Context) {
                 lastBackup = System.currentTimeMillis()
                 prefs.edit { putLong("lastBackup", lastBackup) }
                 // Während der Sicherung kam noch etwas dazu.
-                if (all !== notes && all != notes) {
+                if (all !== notes && all != notes || key !== secret) {
                     backupJob = null
                     backup()
                 }
@@ -205,8 +230,79 @@ class Notes(private val context: Context) {
     suspend fun importFolder(uri: Uri): String {
         val tree = SafTree(context, uri)
         val found = withContext(Dispatchers.IO) { Backup.read(tree) }
-        return take(found.notes, found.skipped, tree, found.files, found.sounds)
+        val text = take(found.notes, found.skipped, tree, found.files, found.sounds)
+        if (found.locked.isEmpty()) return text
+        val key = secret
+        // Eigene Sicherung mit demselben Passwort: nicht noch einmal fragen.
+        val same = key != null && runCatching { withContext(Dispatchers.IO) { open(tree, found.locked[0]) { Sealed.head(it) } }.let { (n, salt) -> n == key.iterations && salt.contentEquals(key.salt) } }.getOrDefault(false)
+        if (same) return text + ", " + unseal(Waiting(tree, found.locked)) { _, _ -> key!! }
+        waiting = Waiting(tree, found.locked)
+        return text
     }
+
+    private fun <T> open(tree: FileTree, path: List<String>, use: (InputStream) -> T): T {
+        val temp = File(context.cacheDir, "sealed.in")
+        try {
+            tree.get(path, temp)
+            return temp.inputStream().buffered().use(use)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private suspend fun unseal(w: Waiting, key: (Int, ByteArray) -> Secret): String {
+        var failed = 0
+        val found = withContext(Dispatchers.IO) {
+            w.paths.mapNotNull { path ->
+                try {
+                    val s = open(w.tree, path) { Sealed.head(it) }.let { (n, salt) -> key(n, salt) }
+                    val note = open(w.tree, path) { input -> Sealed.read(input, s) { File(store.dir, it) } }
+                    Parsed(note.id, note)
+                } catch (e: WrongPassword) {
+                    // Nur ein Teil mit anderem Passwort: den Rest trotzdem holen.
+                    if (w.paths.size == 1 || path == w.paths[0]) throw e
+                    failed++
+                    null
+                } catch (_: Exception) {
+                    failed++
+                    null
+                }
+            }
+        }
+        val m = Backup.merge(all.orEmpty(), found)
+        put(m.add + m.update)
+        return listOfNotNull(
+            "${plural(m.add.size, "locked item")} restored", m.update.size.takeIf { it > 0 }?.let { "$it updated" },
+            m.same.takeIf { it > 0 }?.let { "$it already here" }, failed.takeIf { it > 0 }?.let { "$it could not be opened" },
+        ).joinToString(", ")
+    }
+
+    /** Öffnet die wartenden Einträge. Wirft [WrongPassword]. */
+    suspend fun unlockImport(password: String): String {
+        val w = waiting ?: return ""
+        val keys = HashMap<String, Secret>()
+        val text = unseal(w) { n, salt -> keys.getOrPut("$n:${salt.contentToString()}") { Secret.of(password, n, salt) } }
+        waiting = null
+        if (secret == null) keys.values.firstOrNull()?.let(::keepSecret)
+        return text
+    }
+
+    // ---- Passwort für Gesperrtes in der Sicherung
+
+    private fun readSecret(): Secret? {
+        fun bytes(name: String) = prefs.getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+        return Secret(prefs.getInt("secretRounds", 0).takeIf { it > 0 } ?: return null, bytes("secretSalt") ?: return null, bytes("secretKey") ?: return null)
+    }
+
+    private fun keepSecret(s: Secret?) {
+        secret = s
+        fun text(b: ByteArray?) = b?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+        prefs.edit { putInt("secretRounds", s?.iterations ?: 0); putString("secretSalt", text(s?.salt)); putString("secretKey", text(s?.key)) }
+        backup()
+    }
+
+    suspend fun setPassword(password: String) = keepSecret(withContext(Dispatchers.Default) { Secret.create(password) })
+    fun removePassword() = keepSecret(null)
 
     suspend fun importFiles(uris: List<Uri>): String {
         var skipped = 0

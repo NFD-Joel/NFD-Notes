@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import com.xaytag.app.data.Reminders
 import com.xaytag.app.ui.NotesModel
 import com.xaytag.app.ui.Root
 import kotlinx.coroutines.flow.first
@@ -35,8 +36,27 @@ class MainActivity : ComponentActivity() {
         model.pause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        model.started()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.stopped()
+    }
+
     /** Geteilter Text oder Dateien aus einer anderen App. */
     private fun handle(intent: Intent) {
+        if (intent.action == Reminders.OPEN) {
+            val id = intent.data?.schemeSpecificPart ?: return
+            intent.action = null
+            lifecycleScope.launch {
+                snapshotFlow { model.notes.all }.first { it != null }
+                model.openReminder(id)
+            }
+            return
+        }
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(500_000).orEmpty()
         // Nur Adressen anderer Apps annehmen, nie Pfade zu eigenen Dateien.

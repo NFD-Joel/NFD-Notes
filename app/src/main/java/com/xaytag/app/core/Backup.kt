@@ -37,21 +37,23 @@ internal data class Listed(val path: String, val note: Note)
 
 internal fun writeIndex(list: List<Listed>): String = list.sortedBy { it.path }.joinToString("") { (path, n) ->
     fun c(s: String) = s.replace(Regex("[\\t\\r\\n]"), " ")
-    listOf(path, n.id, c(n.title), n.folder, n.created, n.modified, n.trashed ?: "", if (n.pinned) 1 else 0, n.files.first().file, c(n.files.first().name)).joinToString("\t") + "\n"
+    listOf(path, n.id, c(n.title), n.folder, n.created, n.modified, n.trashed ?: "", if (n.pinned) 1 else 0, n.files.first().file, c(n.files.first().name), n.remind ?: "", n.repeat).joinToString("\t") + "\n"
 }
 
 internal fun readIndex(text: String): List<Listed> = text.split('\n').mapNotNull { l ->
     val p = l.split('\t')
-    if (p.size != 10 || runCatching { java.util.UUID.fromString(p[1]) }.isFailure || '/' in p[8] || p[8].isBlank() || p[8].startsWith(".")) return@mapNotNull null
-    Listed(p[0], Note(p[1], p[2], "", cleanFolder(p[3]), p[7] == "1", p[4].toLongOrNull() ?: return@mapNotNull null, p[5].toLongOrNull() ?: return@mapNotNull null, p[6].toLongOrNull(), files = listOf(Attachment(p[8], p[9])), recording = true))
+    if (p.size != 10 && p.size != 12 || runCatching { java.util.UUID.fromString(p[1]) }.isFailure || '/' in p[8] || p[8].isBlank() || p[8].startsWith(".")) return@mapNotNull null
+    Listed(p[0], Note(p[1], p[2], "", cleanFolder(p[3]), p[7] == "1", p[4].toLongOrNull() ?: return@mapNotNull null, p[5].toLongOrNull() ?: return@mapNotNull null, p[6].toLongOrNull(), files = listOf(Attachment(p[8], p[9])), recording = true, remind = p.getOrNull(10)?.toLongOrNull(), repeat = cleanRepeat(p.getOrNull(11).orEmpty())))
 }
 
 object Backup {
     /**
      * Schreibt nur, was sich geändert hat, und liefert den neuen Stand. [keep] bekommt jeden Schritt sofort,
      * damit ein Abbruch nichts durcheinanderbringt. Fremde Dateien im Ordner werden nie angefasst.
+     * Gesperrtes kommt nur verschlüsselt hinein. Ohne [secret] gar nicht, und eine frühere lesbare Fassung verschwindet.
+     * [temp]: Platz für eine verschlüsselte Datei, bevor sie in den Ordner kommt.
      */
-    fun run(tree: FileTree, notes: List<Note>, saved: Map<String, Saved>, local: (String) -> File, keep: (String, Saved?) -> Unit): Int {
+    fun run(tree: FileTree, notes: List<Note>, saved: Map<String, Saved>, local: (String) -> File, secret: Secret? = null, temp: File? = null, keep: (String, Saved?) -> Unit): Int {
         var changes = 0
         val taken = HashMap<String, String>()
         fun isItem(key: String) = !key.startsWith(FILE_KEY) && key != INDEX_KEY
@@ -70,6 +72,28 @@ object Backup {
         val copied = HashSet<String>()
         for (note in notes) {
             if (note.isEmpty) continue
+            if (note.locked) {
+                if (secret == null || temp == null) continue
+                val path = listOf(LOCKED_FOLDER, "${note.id}.$SEALED_EXT")
+                val key = path.joinToString("/")
+                val rev = note.rev * 1_000_003 + secret.id
+                val was = saved[note.id] ?: index.entries.firstOrNull { it.value.id == note.id }?.let { Saved(it.key, -1) }
+                if (was?.path == key && was.rev == rev && path.last().lowercase() in names(path.dropLast(1))) continue
+                try {
+                    temp.outputStream().buffered().use { Sealed.write(note, secret, local, it) }
+                    tree.put(path, temp)
+                } finally {
+                    temp.delete()
+                }
+                names(path.dropLast(1)) += path.last().lowercase()
+                keep(note.id, Saved(key, rev))
+                changes++
+                if (was != null && was.path != key) {
+                    removeOwn(tree, was.path.split('/'), note.id)
+                    taken.remove(was.path.lowercase())
+                }
+                continue
+            }
             val sound = if (note.recording) note.files.firstOrNull()?.let { local(it.file) } ?: continue else null
             val ext = if (note.recording) note.files[0].file.substringAfterLast('.') else "md"
             // Anhänge zuerst, damit kein Link ins Leere zeigt.
@@ -124,13 +148,13 @@ object Backup {
             }
         }
         // Endgültig gelöschte Notizen verschwinden auch aus der Sicherung.
-        val alive = notes.filterNot { it.isEmpty }.mapTo(HashSet()) { it.id }
+        val alive = notes.filterNot { it.isEmpty || it.locked && secret == null }.mapTo(HashSet()) { it.id }
         saved.filterKeys { it !in alive && isItem(it) }.forEach { (id, s) ->
             removeOwn(tree, s.path.split('/'), id)
             keep(id, null)
             changes++
         }
-        val list = writeIndex(notes.filter { it.recording && it.files.isNotEmpty() }.mapNotNull { n -> places[n.id]?.takeIf { !it.endsWith(".md") }?.let { Listed(it, n) } })
+        val list = writeIndex(notes.filter { it.recording && !it.locked && it.files.isNotEmpty() }.mapNotNull { n -> places[n.id]?.takeIf { !it.endsWith(".md") }?.let { Listed(it, n) } })
         val before = saved[INDEX_KEY]
         if (list.isNotEmpty() || before != null) {
             val rev = list.hashCode().toLong()
@@ -139,7 +163,7 @@ object Backup {
                 keep(INDEX_KEY, Saved(INDEX.joinToString("/"), rev))
             }
         }
-        val used = notes.filterNot { it.recording }.flatMapTo(HashSet()) { n -> n.files.map { it.file } }
+        val used = notes.filterNot { it.recording || it.locked }.flatMapTo(HashSet()) { n -> n.files.map { it.file } }
         saved.keys.filter { it.startsWith(FILE_KEY) && it.removePrefix(FILE_KEY) !in used }.forEach { key ->
             val name = key.removePrefix(FILE_KEY)
             if (name.lowercase() in names(listOf(ATTACHMENTS))) tree.delete(listOf(ATTACHMENTS, name))
@@ -158,7 +182,7 @@ object Backup {
     }
 
     /** [files]: alle anderen Dateien, nach Pfad, für Bilder in fremden Notizen. */
-    data class Found(val notes: List<Parsed>, val folders: List<String>, val skipped: Int, val files: List<List<String>> = emptyList(), val sounds: Map<String, List<String>> = emptyMap())
+    data class Found(val notes: List<Parsed>, val folders: List<String>, val skipped: Int, val files: List<List<String>> = emptyList(), val sounds: Map<String, List<String>> = emptyMap(), val locked: List<List<String>> = emptyList())
 
     /** Liest einen Ordner mit allen Unterordnern. Versteckte Ordner bleiben außen vor. */
     fun read(tree: FileTree): Found {
@@ -203,8 +227,10 @@ object Backup {
                 add(Parsed(null, Note(java.util.UUID.randomUUID().toString(), path.last().substringBeforeLast('.'), "", cleanFolder(path.dropLast(1).joinToString("/")), created = now, modified = now, files = listOf(a), recording = true)), path)
             }
         }
-        return Found(out, folders.distinct(), skipped, files - listOf(INDEX), sounds)
+        return Found(out, folders.distinct(), skipped, files.filter { it != INDEX && !sealed(it) }, sounds, files.filter(::sealed))
     }
+
+    private fun sealed(path: List<String>) = path.last().endsWith(".$SEALED_EXT", true)
 
     private fun isText(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "txt", "text")
 

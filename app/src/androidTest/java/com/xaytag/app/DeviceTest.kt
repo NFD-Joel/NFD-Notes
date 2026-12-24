@@ -49,6 +49,8 @@ class DeviceTest {
         main {
             app.notes.chooseBackup(null)
             if (app.recorder.active) app.recorder.discard()
+            app.notes.waiting = null
+            app.notes.removePassword()
             com.xaytag.app.data.Sound.stop()
             app.notes.remove(app.notes.all!!.map { it.id })
             app.notes.folders.toList().forEach(app.notes::removeFolder)
@@ -513,6 +515,175 @@ class DeviceTest {
         shot("44-replaced")
         tap("Undo")
         waitFor("nicht zurück") { main { app.notes[copy.id]!!.files.single() } == copy.files[0] }
+    }
+
+    private fun shown() = context.getSystemService(android.app.NotificationManager::class.java).activeNotifications.filter { it.id == 2 }
+    private fun title(n: android.service.notification.StatusBarNotification) = n.notification.extras.getString("android.title")
+
+    @Test fun reminders() {
+        put("Zahnarzt" to "Um vier")
+        launch()
+        tap("Zahnarzt")
+        tap("Set reminder")
+        see("Tomorrow morning")
+        shot("50-reminder")
+        tap("In 1 hour")
+        tap("Does not repeat")
+        tap("Every week")
+        tap("Set")
+        if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0) device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile(".*:id/permission_allow_button"))), 6000)?.click()
+        see("Reminder set for")
+        shot("51-set")
+        waitFor("nicht gespeichert") { only().repeat == "weekly" && only().remind!! > System.currentTimeMillis() + 3_500_000 }
+        tap("Back")
+        obj("Folders").click()
+        tap("Reminders")
+        see("Zahnarzt")
+        see("Every week")
+        shot("52-list")
+        // Kommt pünktlich, auch wenn die App im Hintergrund ist, und stellt sich auf nächste Woche
+        val id = only().id
+        val soon = System.currentTimeMillis() + 5000
+        main { app.notes.change(listOf(id)) { it.copy(remind = soon) } }
+        device.pressHome()
+        waitFor("keine Erinnerung") { shown().size == 1 }
+        assertTrue("${System.currentTimeMillis() - soon}", System.currentTimeMillis() - soon in 0..4000)
+        assertEquals("Zahnarzt", title(shown()[0]))
+        assertEquals(soon + 7 * 86_400_000L, only().remind)
+        device.openNotification()
+        see("Zahnarzt")
+        Thread.sleep(800)
+        shot("53-notification")
+        tap("Zahnarzt")
+        waitFor("nicht geöffnet") { device.hasObject(By.clazz("android.widget.EditText").text("Zahnarzt")) }
+        waitFor("noch da") { shown().isEmpty() }
+        // Einmalig: später, dann erledigt
+        main { app.notes.change(listOf(id)) { it.copy(remind = System.currentTimeMillis() - 1000, repeat = "") }; app.reminders.fire() }
+        waitFor("verpasste fehlt") { shown().size == 1 }
+        main { app.reminders.later(id) }
+        waitFor("noch da") { shown().isEmpty() }
+        main { app.reminders.fire() }
+        Thread.sleep(500)
+        assertTrue(shown().isEmpty())
+        context.getSharedPreferences("reminders", 0).edit().putLong("snooze:$id", System.currentTimeMillis() + 3000).commit()
+        main { app.reminders.fire() }
+        waitFor("nach dem Verschieben fehlt sie") { shown().size == 1 }
+        shown()[0].notification.actions[0].actionIntent.send()
+        waitFor("nicht erledigt") { only().remind == null && shown().isEmpty() }
+        // Gesperrt: verrät nichts
+        main { app.notes.change(listOf(id)) { it.copy(locked = true, remind = System.currentTimeMillis() - 1000) }; app.reminders.fire() }
+        waitFor("fehlt") { shown().size == 1 }
+        assertEquals("Locked note", title(shown()[0]))
+        assertFalse(shown()[0].notification.extras.toString().contains("Zahnarzt"))
+        main { app.notes.change(listOf(id)) { it.copy(trashed = 5) } }
+        waitFor("trotz Papierkorb") { shown().isEmpty() }
+    }
+
+    @Test fun lockAndUnlock() {
+        put("Tagebuch" to "Sehr privat", "Offen" to "Text")
+        launch()
+        obj("Tagebuch").longClick()
+        tap("Lock")
+        see("Set up a PIN")
+        sh("locksettings set-pin 4711")
+        try {
+            tap("Lock")
+            see("1 note locked")
+            waitFor("Text noch zu sehen") { !device.hasObject(By.text("Sehr privat")) }
+            shot("54-locked-list")
+            fun pin() {
+                waitFor("keine PIN-Abfrage") { device.hasObject(By.clazz("android.widget.EditText").pkg("com.android.systemui")) || device.hasObject(By.text("Use PIN")) }
+                device.findObject(By.text("Use PIN"))?.click()
+                Thread.sleep(1000)
+                sh("input text 4711")
+                device.pressEnter()
+            }
+            // Suche verrät nichts
+            tap("Search")
+            keys("privat")
+            see("Nothing found")
+            tap("Back")
+            tap("Tagebuch")
+            // Abbrechen: bleibt zu und fragt nicht endlos
+            waitFor("keine Abfrage") { device.hasObject(By.pkg("com.android.systemui").clazz("android.widget.EditText")) }
+            Thread.sleep(800)
+            repeat(3) { if (device.hasObject(By.pkg("com.android.systemui").clazz("android.widget.EditText"))) { device.pressBack(); Thread.sleep(1200) } }
+            see("Unlock")
+            Thread.sleep(1500)
+            assertFalse(device.hasObject(By.pkg("com.android.systemui").clazz("android.widget.EditText")))
+            shot("55-locked")
+            assertFalse(device.hasObject(By.text("Sehr privat")))
+            tap("Unlock")
+            pin()
+            waitFor("nicht offen") { device.hasObject(By.text("Sehr privat")) }
+            // App verlassen: wieder zu
+            device.pressHome()
+            Thread.sleep(1500)
+            launch2()
+            pin()
+            waitFor("nicht wieder offen") { device.hasObject(By.text("Sehr privat")) }
+            field(1).click()
+            keys("Neu ")
+            tap("More")
+            tap("Remove lock")
+            see("no longer locked")
+            waitFor("Eingabe fehlt") { main { app.notes.all!!.single { it.title == "Tagebuch" } }.let { !it.locked && "Neu" in it.body } }
+        } finally {
+            sh("locksettings clear --old 4711")
+        }
+    }
+
+    /** Wieder nach vorn holen, ohne neu zu starten. */
+    private fun launch2() = context.startActivity(context.packageManager.getLaunchIntentForPackage(context.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+    @Test fun lockedBackupAndRestore() {
+        val dir = File(context.cacheDir, "sicherung").apply { deleteRecursively(); mkdirs() }
+        val tree = object : com.xaytag.app.core.FileTree {
+            fun at(p: List<String>) = p.fold(dir) { d, s -> File(d, s) }
+            override fun list(dir: List<String>) = at(dir).listFiles().orEmpty().map { com.xaytag.app.core.FileTree.Entry(it.name, it.isDirectory, it.lastModified()) }
+            override fun read(path: List<String>) = at(path).readBytes()
+            override fun write(path: List<String>, data: ByteArray) { at(path).parentFile!!.mkdirs(); at(path).writeBytes(data) }
+            override fun delete(path: List<String>) { at(path).delete() }
+            override fun put(path: List<String>, source: File) { at(path).parentFile!!.mkdirs(); source.copyTo(at(path), true) }
+            override fun get(path: List<String>, target: File) { at(path).copyTo(target, true) }
+        }
+        put("Geheim" to "Text")
+        val pic = app.notes.store.save("Bild.jpg") { it.writeBytes(jpeg(android.graphics.Color.RED)) }
+        val bytes = app.notes.store.file(pic).readBytes()
+        main { app.notes.change(app.notes.all!!.map { it.id }) { it.copy(locked = true, files = listOf(pic)) } }
+        launch()
+        obj("Folders").click()
+        tap("Settings")
+        see("1 locked, not in the backup")
+        tap("Password for locked items")
+        see("Write it down")
+        field(0).text = "kurz"
+        field(1).text = "kurz"
+        tap("Save")
+        see("at least 8")
+        field(0).text = "sehr geheim"
+        field(1).text = "sehr geheim"
+        shot("56-password")
+        tap("Save")
+        see("Locked items are saved encrypted")
+        val before = only()
+        com.xaytag.app.core.Backup.run(tree, listOf(before), emptyMap(), { File(app.notes.store.dir, it) }, main { app.notes.secret }, File(context.cacheDir, "t")) { _, _ -> }
+        assertEquals(listOf("${before.id}.nfdlock"), File(dir, "Locked").list()!!.toList())
+        // Neues Handy
+        main { app.notes.removePassword(); app.notes.remove(listOf(before.id)) }
+        app.notes.store.dir.listFiles()!!.forEach { it.delete() }
+        main { app.notes.waiting = com.xaytag.app.data.Notes.Waiting(tree, com.xaytag.app.core.Backup.read(tree).locked) }
+        see("1 locked item in this backup")
+        field(0).text = "falsch falsch"
+        tap("Restore")
+        see("Wrong password")
+        field(0).text = "sehr geheim"
+        tap("Restore")
+        waitFor("nicht zurück") { main { app.notes.all!!.size } == 1 }
+        assertEquals(before.copy(rev = 1), only().copy(rev = 1))
+        assertTrue(bytes.contentEquals(app.notes.store.file(pic).readBytes()))
+        waitFor("Passwort nicht übernommen") { main { app.notes.secret } != null }
+        main { app.notes.removePassword() }
     }
 
     @Test fun recordIntoNoteAndDiscard() {

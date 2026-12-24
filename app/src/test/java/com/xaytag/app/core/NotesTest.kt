@@ -469,4 +469,113 @@ class NotesTest {
         assertTrue(bars(wave, c, 0, 10_000, 50).let { it[0] > 0.7f && it[20] == 0f && it[49] > 0.7f })
         assertTrue(bars(wave, d, 0, 7000, 50).all { it > 0.7f })
     }
+
+    @Test fun reminderTimes() {
+        val z = java.time.ZoneId.of("America/Asuncion")
+        fun t(s: String, zone: java.time.ZoneId = z) = java.time.LocalDateTime.parse(s).atZone(zone).toInstant().toEpochMilli()
+        assertNull(nextTime(1, "", 5, z)); assertNull(nextTime(1, "unsinn", 5, z))
+        assertEquals(t("2026-12-25T08:00"), nextTime(t("2026-12-24T08:00"), "daily", t("2026-12-24T08:00"), z))
+        // Handy war tagelang aus: gleich der nächste Termin in der Zukunft
+        assertEquals(t("2027-01-03T08:00"), nextTime(t("2026-12-24T08:00"), "daily", t("2027-01-02T09:00"), z))
+        assertEquals(t("2026-12-28T08:00"), nextTime(t("2026-12-25T08:00"), "weekdays", t("2026-12-25T08:00"), z))
+        assertEquals(t("2026-12-31T08:00"), nextTime(t("2026-12-24T08:00"), "weekly", t("2026-12-24T09:00"), z))
+        val m = repeatFor("monthly", t("2027-01-31T08:00"), z)
+        assertEquals("monthly-31", m)
+        val feb = nextTime(t("2027-01-31T08:00"), m, t("2027-01-31T08:00"), z)!!
+        assertEquals(t("2027-02-28T08:00"), feb)
+        assertEquals(t("2027-03-31T08:00"), nextTime(feb, m, feb, z))
+        val leap = nextTime(t("2028-02-29T08:00"), "yearly-29", t("2028-03-01T00:00"), z)!!
+        assertEquals(t("2029-02-28T08:00"), leap)
+        assertEquals(t("2032-02-29T08:00"), nextTime(leap, "yearly-29", t("2031-06-01T00:00"), z))
+        val berlin = java.time.ZoneId.of("Europe/Berlin")
+        assertEquals(t("2027-03-28T08:00", berlin), nextTime(t("2027-03-27T08:00", berlin), "daily", t("2027-03-27T08:00", berlin), berlin))
+        assertEquals("monthly", repeatKind("monthly-31")); assertEquals("", cleanRepeat("monthly-1; x")); assertEquals("weekly", cleanRepeat("weekly"))
+    }
+
+    private val secret = Secret.create("Geheim ä 123", 1000)
+    private fun lockedBackup(notes: List<Note>, s: Secret? = secret) =
+        Backup.run(LocalTree(tmp.root), notes, HashMap(state), { File(store(), it) }, s, File(tmp.root.parentFile, "temp.lock")) { id, v -> if (v == null) state.remove(id) else state[id] = v }
+
+    @Test fun sealedFiles() {
+        val big = Attachment.named("groß.bin").also { File(store(), it.file).writeBytes(ByteArray(200_000) { i -> (i * 7).toByte() }) }
+        val exact = Attachment.named("leer.txt").also { File(store(), it.file).writeText("") }
+        val n = note(1, "Titel: \"x\"", "Text\n\n---\nmehr\n", "A/B").copy(files = listOf(big, exact), locked = true, pinned = true, trashed = 7000, remind = 9000, repeat = "monthly-31")
+        val r = recording(2, "Ton", "C").copy(locked = true)
+        for (x in listOf(n, r, note(3, "", "").copy(locked = true, title = "leer"))) {
+            val data = java.io.ByteArrayOutputStream().also { Sealed.write(x, secret, { f -> File(store(), f) }, it) }.toByteArray()
+            assertFalse(String(data, Charsets.ISO_8859_1).contains("Titel") || String(data, Charsets.ISO_8859_1).contains("groß"))
+            val out = tmp.newFolder()
+            val (rounds, salt) = Sealed.head(data.inputStream())
+            val back = Sealed.read(data.inputStream(), Secret.of("Geheim a\u0308 123", rounds, salt)) { File(out, it) }
+            assertEquals(x, back)
+            x.files.forEach { assertTrue(File(store(), it.file).readBytes().contentEquals(File(out, it.file).readBytes())) }
+            assertTrue(out.list()!!.none { it.endsWith(".part") })
+            fun fails(d: ByteArray, s: Secret = secret) = runCatching { Sealed.read(d.inputStream(), s) { File(tmp.newFolder(), it) } }.exceptionOrNull()
+            assertTrue(fails(data, Secret.of("falsch", rounds, salt)) is WrongPassword)
+            // Jede Veränderung fällt auf
+            for (i in listOf(0, 30, 60, data.size / 2, data.size - 1)) assertTrue("$i", fails(data.copyOf().also { it[i] = (it[i] + 1).toByte() }) is java.io.IOException)
+            assertTrue(fails(data.copyOf(data.size - 1)) is java.io.IOException)
+            if (data.size > 70_000) assertTrue(fails(data.copyOf(60 + 65536 + 16)) is java.io.IOException)
+            assertTrue(fails(data + 1) is java.io.IOException)
+        }
+        // Genau an der Stückgrenze
+        for (size in listOf(65_536, 131_072, 65_535)) {
+            val a = Attachment("g$size", "g").also { File(store(), it.file).writeBytes(ByteArray(size)) }
+            val x = note(5).copy(files = listOf(a), locked = true)
+            val data = java.io.ByteArrayOutputStream().also { Sealed.write(x, secret, { f -> File(store(), f) }, it) }.toByteArray()
+            val out = tmp.newFolder()
+            assertEquals(x, Sealed.read(data.inputStream(), secret) { File(out, it) })
+            assertEquals(size.toLong(), File(out, a.file).length())
+        }
+    }
+
+    @Test fun lockedInBackup() {
+        val pic = attach("Bild.jpg")
+        var a = note(1, "Geheimnis", "Text", "Uni").copy(files = listOf(pic)); var r = recording(2, "Ton", "Uni"); val c = note(3)
+        lockedBackup(listOf(a, r, c), null)
+        assertEquals(listOf("T3.md", "Uni/Geheimnis.md", "Uni/Ton.m4a", "attachments/${pic.file}", "attachments/recordings.tsv"), files())
+        a = a.copy(locked = true, rev = 2); r = r.copy(locked = true, rev = 2)
+        // Ohne Passwort: die lesbaren Fassungen verschwinden
+        lockedBackup(listOf(a, r, c), null)
+        assertEquals(listOf("T3.md", "attachments/recordings.tsv"), files())
+        assertEquals("", File(tmp.root, "attachments/recordings.tsv").readText())
+        // Mit Passwort: nur verschlüsselt, ohne Namen
+        lockedBackup(listOf(a, r, c))
+        val want = listOf("Locked/${id(1)}.nfdlock", "Locked/${id(2)}.nfdlock", "T3.md", "attachments/recordings.tsv")
+        assertEquals(want, files())
+        assertEquals(0, lockedBackup(listOf(a, r, c)))
+        val found = Backup.read(LocalTree(tmp.root))
+        assertEquals(2, found.locked.size); assertEquals(1, found.notes.size); assertTrue(found.files.isEmpty()); assertEquals(0, found.skipped)
+        fun opened(s: Secret) = found.locked.map { p -> File(tmp.root, p.joinToString("/")).inputStream().use { Sealed.read(it, s) { f -> File(store(), f) } } }
+        assertEquals(listOf(a, r).map { it.copy(rev = 1) }, opened(secret))
+        // Neues Passwort: alles neu verschlüsselt, das alte öffnet nichts mehr
+        val new = Secret.create("anderes", 1000)
+        assertEquals(2, lockedBackup(listOf(a, r, c), new))
+        assertTrue(runCatching { opened(secret) }.exceptionOrNull() is WrongPassword)
+        assertEquals(2, opened(new).size)
+        // Entsperrt: wieder lesbar an seinem Platz
+        a = a.copy(locked = false, rev = 3); r = r.copy(locked = false, rev = 3)
+        lockedBackup(listOf(a, r, c), new)
+        assertEquals(listOf("T3.md", "Uni/Geheimnis.md", "Uni/Ton.m4a", "attachments/${pic.file}", "attachments/recordings.tsv"), files())
+        // Direkt gesperrt, solange die lesbare Fassung noch da ist
+        a = a.copy(locked = true, rev = 4); r = r.copy(locked = true, rev = 4)
+        lockedBackup(listOf(a, r, c), new)
+        assertEquals(want, files())
+        lockedBackup(listOf(c), new)
+        assertEquals(listOf("T3.md", "attachments/recordings.tsv"), files())
+        assertFalse(File(tmp.root.parentFile, "temp.lock").exists())
+    }
+
+    @Test fun remindersInBackupAndSearch() {
+        val a = note(1, "A", "Inhalt", "F").copy(remind = 5000, repeat = "weekly"); val r = recording(2, "Ton").copy(remind = 6000)
+        backup(listOf(a, r))
+        assertEquals(setOf(a, r), Backup.read(LocalTree(tmp.root)).notes.map { it.note }.toSet())
+        assertNull(fromMarkdown("---\nremind: 2026-01-01T00:00:00Z\n---\nx", "x.md", "", 1).note.remind)
+        // Liste aus 0.3 ohne Erinnerungen
+        val old = "Ton.m4a\t${id(2)}\tTon\t\t1\t2\t\t1\tx.m4a\tx.m4a\n"
+        assertTrue(readIndex(old).single().note.pinned)
+        val l = a.copy(locked = true)
+        assertTrue(find(listOf(l), "Inhalt").isEmpty()); assertEquals(1, find(listOf(l), "a f").size)
+        assertEquals("Locked note", l.copy(title = " ").publicTitle)
+    }
 }

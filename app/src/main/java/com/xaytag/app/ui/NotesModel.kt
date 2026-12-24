@@ -1,7 +1,9 @@
 package com.xaytag.app.ui
 
+import android.app.Activity
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -27,6 +29,7 @@ import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
 import com.xaytag.app.core.typed
 import com.xaytag.app.data.Sound
+import com.xaytag.app.data.Unlock
 import com.xaytag.app.data.count
 import com.xaytag.app.data.stamp
 import java.io.File
@@ -41,6 +44,7 @@ import kotlinx.coroutines.withContext
 sealed interface Place {
     data object All : Place
     data object Recordings : Place
+    data object Reminders : Place
     data class Folder(val path: String) : Place
     data object Trash : Place
 }
@@ -84,11 +88,13 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         val base = when {
             p == Place.Trash -> all.filter { it.trashed != null }
             p == Place.Recordings && !searching -> all.filter { n -> n.trashed == null && n.recording }
+            p == Place.Reminders && !searching -> all.filter { it.trashed == null && it.remind != null }
             // Die Suche geht immer über alle Notizen.
             p is Place.Folder && !searching -> all.filter { it.trashed == null && it.folder == p.path }
             else -> all.filter { it.trashed == null }
         }.filterNot { it.isEmpty }
         if (searching && query.isNotBlank()) find(base.sortedWith(NOTE_ORDER), query)
+        else if (p == Place.Reminders && !searching) base.sortedBy { it.remind }
         else if (p == Place.Trash) base.sortedByDescending { it.trashed } else base.sortedWith(NOTE_ORDER)
     }
 
@@ -134,6 +140,120 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     fun toggle(id: String) {
         selection = if (id in selection) selection - id else selection + id
+    }
+
+    // ---- Sperren
+
+    /** Gilt für alles Gesperrte, bis man die App verlässt. */
+    var unlocked by mutableStateOf(false)
+        private set
+    /** Wartet auf Fingerabdruck oder PIN und läuft danach. */
+    var asking by mutableStateOf<(() -> Unit)?>(null)
+    private var prompting = false
+    private var asked: String? = null
+    /** Android öffnet gleich seine Auswahl für Fotos, Dateien oder die Kamera und kommt zurück. */
+    var expecting = false
+    private var left = 0L
+
+    /** Der gerade offene Eintrag, egal auf welchem Bildschirm. */
+    val current: Note? get() = when (screen) {
+        Screen.EDITOR, Screen.DRAWING -> openId
+        Screen.PLAYER -> playerId
+        Screen.CUT -> cutting?.noteId
+        else -> null
+    }?.let { notes[it] }
+
+    fun started() {
+        if (expecting && (Unlock.phoneIsLocked(app) || SystemClock.elapsedRealtime() - left > 180_000)) relock()
+        expecting = false
+    }
+
+    fun stopped() {
+        left = SystemClock.elapsedRealtime()
+        if (!expecting) relock()
+    }
+
+    private fun relock() {
+        unlocked = false
+        if (!prompting) asked = null
+    }
+
+    fun askOnce(id: String) {
+        if (asked == id || prompting) return
+        asked = id
+        asking = {}
+    }
+
+    fun unlock(activity: Activity) {
+        val then = asking ?: return
+        asking = null
+        if (prompting) return
+        prompting = true
+        Unlock.ask(activity, "Unlock notes") { ok, why ->
+            prompting = false
+            if (ok) {
+                unlocked = true
+                then()
+            } else if (why != null) message = Message(why)
+        }
+    }
+
+    /** Führt [work] sofort aus, oder erst nach dem Entsperren, wenn etwas davon gesperrt ist. */
+    fun guarded(ids: Collection<String>, work: () -> Unit) {
+        if (!unlocked && ids.any { notes[it]?.locked == true }) asking = work else work()
+    }
+
+    fun lock(ids: Set<String>) {
+        if (!Unlock.phoneIsSecure(app)) {
+            message = Message("Set up a PIN or fingerprint in Android's settings first")
+            return
+        }
+        val on = ids.any { notes[it]?.locked == false }
+        fun work() {
+            selection = emptySet()
+            saveNow()
+            val what = countOf(ids)
+            notes.change(ids) { it.copy(locked = on) }
+            message = if (on && notes.backupFolder != null && notes.secret == null) Message("$what locked. Not in the backup until you set a password.", "Set up") { closeAll(); settings() }
+            else Message(if (on) "$what locked" else "$what no longer locked")
+        }
+        // Aus dem offenen Eintrag heraus: erst zeigen, dass man selbst wieder hineinkommt.
+        if (!unlocked && (!on || current != null)) asking = ::work else work()
+    }
+
+    private fun closeAll() {
+        if (screen == Screen.CUT) closeCutter(true)
+        if (screen == Screen.DRAWING) closeDrawing()
+        if (screen == Screen.EDITOR) closeEditor()
+        screen = Screen.LIST
+    }
+
+    fun leaveLocked() {
+        viewing = null
+        asked = null
+        closeAll()
+    }
+
+    // ---- Erinnerungen
+
+    fun remind(id: String, time: Long?, repeat: String) {
+        app.reminders.done(id)
+        notes.change(listOf(id)) { it.copy(remind = time, repeat = if (time == null) "" else repeat) }
+        message = when {
+            time == null -> Message("Reminder removed")
+            !app.reminders.allowed -> Message("Allow notifications for NFD Notes, or the reminder stays silent")
+            else -> Message("Reminder set for ${whenText(app, time)}")
+        }
+    }
+
+    /** Aus der Benachrichtigung geöffnet: damit ist sie erledigt. */
+    fun openReminder(id: String) {
+        val n = notes[id]?.takeIf { it.trashed == null } ?: return
+        viewing = null
+        saveNow()
+        closeAll()
+        app.reminders.done(n.id)
+        open(id)
     }
 
     // ---- Auswahl

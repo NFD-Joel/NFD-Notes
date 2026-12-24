@@ -100,12 +100,12 @@ fun AttachMenu(model: NotesModel, open: Boolean, close: () -> Unit) {
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { model.photoTaken(it) }
     fun start(work: () -> Unit) {
         close()
-        runCatching(work).onFailure { model.message = Message("No app available for this") }
+        runCatching(work).onFailure { model.expecting = false; model.message = Message("No app available for this") }
     }
     DropdownMenu(open, close) {
-        DropdownMenuItem({ Text("Photo or video") }, { start { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } })
-        DropdownMenuItem({ Text("Take photo") }, { start { camera.launch(model.newPhoto()) } })
-        DropdownMenuItem({ Text("File") }, { start { files.launch(arrayOf("*/*")) } })
+        DropdownMenuItem({ Text("Photo or video") }, { start { model.expecting = true; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } })
+        DropdownMenuItem({ Text("Take photo") }, { start { model.expecting = true; camera.launch(model.newPhoto()) } })
+        DropdownMenuItem({ Text("File") }, { start { model.expecting = true; files.launch(arrayOf("*/*")) } })
         DropdownMenuItem({ Text("Recording") }, { start(record) })
         DropdownMenuItem({ Text("Drawing") }, { start { model.draw(null) } })
     }

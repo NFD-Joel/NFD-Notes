@@ -1,6 +1,8 @@
 package com.xaytag.app.ui
 
+import android.app.Activity
 import android.text.format.DateUtils
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,6 +59,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import com.xaytag.app.R
 import com.xaytag.app.core.FileKind
 import com.xaytag.app.core.Note
+import com.xaytag.app.core.WrongPassword
 import com.xaytag.app.core.checkCount
 import com.xaytag.app.data.Attachments
 import com.xaytag.app.core.namedSound
@@ -121,9 +125,19 @@ fun Root(model: NotesModel) {
             model.message = Message("Recording saved", "Rename") { model.renaming = id }
         }
     }
-    BackHandler(model.canGoBack) { model.back() }
+    val context = LocalContext.current
+    LaunchedEffect(model.asking) { if (model.asking != null) (context as? Activity)?.let(model::unlock) }
+    val current = model.current
+    val closed = current?.locked == true && !model.unlocked
+    // Gesperrtes erscheint nicht in der Übersicht der letzten Apps und lässt sich nicht abfotografieren.
+    DisposableEffect(current?.locked == true) {
+        val window = (context as? Activity)?.window
+        if (current?.locked == true) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+    BackHandler(model.canGoBack) { if (closed) model.leaveLocked() else model.back() }
     Box(Modifier.fillMaxSize()) {
-        when (model.screen) {
+        if (closed && current != null) LockedScreen(model, current) else when (model.screen) {
             Screen.LIST -> ListScreen(model)
             Screen.EDITOR -> EditorScreen(model)
             Screen.SETTINGS -> SettingsScreen(model)
@@ -132,10 +146,22 @@ fun Root(model: NotesModel) {
             Screen.PLAYER -> PlayerScreen(model)
             Screen.CUT -> AudioEditor(model)
         }
-        model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
+        if (!closed) model.viewing?.let { (list, start) -> PictureViewer(model, list, start) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = 96.dp))
     }
-    model.renaming?.let { id -> NameDialog("Rename recording", model.notes[id]?.title.orEmpty(), "Rename", onDismiss = { model.renaming = null }) { model.rename(id, it) } }
+    model.notes.waiting?.let { w ->
+        PasswordDialog("Backup password", "${plural(w.paths.size, "locked item")} in this backup. Enter the password you set for it.", "Restore", false, { model.notes.waiting = null }) { p ->
+            try {
+                model.message = Message(model.notes.unlockImport(p))
+                null
+            } catch (_: WrongPassword) {
+                "Wrong password"
+            } catch (e: Exception) {
+                e.message ?: "Could not open the locked items"
+            }
+        }
+    }
+    if (!closed) model.renaming?.let { id -> NameDialog("Rename recording", model.notes[id]?.title.orEmpty(), "Rename", onDismiss = { model.renaming = null }) { model.rename(id, it) } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -200,6 +226,7 @@ private fun ListScreen(model: NotesModel) {
                         when {
                             model.searching -> if (model.query.isBlank()) "Search all notes." else "Nothing found."
                             trash -> "The trash is empty."
+                            place == Place.Reminders -> "No reminders. Open a note and tap the bell to set one."
                             place == Place.Recordings -> "No recordings yet. Tap the microphone to start one."
                             else -> "Nothing here yet. Tap + to write a note or the microphone to record."
                         },
@@ -219,7 +246,8 @@ private fun ListScreen(model: NotesModel) {
                                     else model.open(note.id)
                                 }
                                 val showFolder = place !is Place.Folder || model.searching
-                                if (note.recording) RecordingRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
+                                if (note.locked) LockedRow(note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
+                                else if (note.recording) RecordingRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
                                 else NoteRow(model, note, note.id in selected, showFolder, trash, click) { model.toggle(note.id) }
                             }
                         }
@@ -241,6 +269,7 @@ private fun ListScreen(model: NotesModel) {
 private fun placeName(place: Place) = when (place) {
     Place.All -> "NFD Notes"
     Place.Recordings -> "Recordings"
+    Place.Reminders -> "Reminders"
     Place.Trash -> "Trash"
     is Place.Folder -> place.path.substringAfterLast('/')
 }
@@ -291,7 +320,8 @@ private fun SelectionBar(model: NotesModel, trash: Boolean, ids: Set<String>, on
             } else {
                 TextButton({ model.pin(ids) }) { Text(if (ids.all { model.notes[it]?.pinned == true }) "Unpin" else "Pin") }
                 TextButton(onMove) { Text("Move") }
-                TextButton({ share(context, model.store, ids.mapNotNull { model.notes[it] }) }) { Text("Share") }
+                TextButton({ model.lock(ids) }) { Text(if (ids.all { model.notes[it]?.locked == true }) "Unlock" else "Lock") }
+                TextButton({ model.guarded(ids) { share(context, model.store, ids.mapNotNull { model.notes[it] }) } }) { Text("Share") }
                 TextButton({ model.trash(ids) }) { Text("Delete") }
             }
         }
@@ -332,6 +362,7 @@ private fun NoteRow(model: NotesModel, note: Note, selected: Boolean, showFolder
             note.files.size.takeIf { it > 0 }?.let { plural(it, "attachment") },
         ).joinToString(" · ")
         Text(info, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline)
+        if (!trash) ReminderLine(note, Modifier.padding(top = 4.dp))
       }
       if (picture != null) {
         val image by preview(store, picture, 300)
@@ -365,6 +396,7 @@ private fun Drawer(model: NotesModel, close: () -> Unit, onNewFolder: () -> Unit
             item { Text("NFD Notes", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge) }
             item { Entry("All notes", R.drawable.note, 0, all.count { it.trashed == null }, model.place == Place.All) { go(Place.All) } }
             item { Entry("Recordings", R.drawable.mic, 0, all.count { n -> n.trashed == null && n.recording }, model.place == Place.Recordings) { go(Place.Recordings) } }
+            item { Entry("Reminders", R.drawable.bell, 0, all.count { it.trashed == null && it.remind != null }, model.place == Place.Reminders) { go(Place.Reminders) } }
             items(model.notes.folders, key = { it }) { f ->
                 var menu by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {

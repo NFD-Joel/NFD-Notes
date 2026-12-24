@@ -21,6 +21,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +40,8 @@ fun SettingsScreen(model: NotesModel) {
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) model.importFolder(it) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) model.importFiles(it) }
     var stop by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf(false) }
+    var noPassword by remember { mutableStateOf(false) }
     var days by remember { mutableStateOf(false) }
     fun open(launch: () -> Unit) = try {
         launch()
@@ -78,6 +81,14 @@ fun SettingsScreen(model: NotesModel) {
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            item {
+                val locked = notes.all.orEmpty().count { it.locked }
+                ListItem(
+                    { Text("Password for locked items") }, Modifier.clickable { password = true },
+                    supportingContent = { Text(if (notes.secret != null) "Set. Locked items are saved encrypted." else "Not set. ${if (locked > 0) "$locked locked, not in the backup." else "Locked items stay out of the backup."}", color = if (locked > 0 && notes.secret == null && notes.backupFolder != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
+                    trailingContent = { if (notes.secret != null) TextButton({ noPassword = true }) { Text("Remove") } },
+                )
+            }
             item { Header("Import and restore") }
             item {
                 ListItem(
@@ -102,6 +113,15 @@ fun SettingsScreen(model: NotesModel) {
             item { ListItem({ Text("NFD Notes ${BuildConfig.VERSION_NAME}") }, supportingContent = { Text("No internet, no Google services. The microphone is only used while you record.") }) }
         }
     }
+    if (password) PasswordDialog(
+        if (notes.secret == null) "Set a password" else "Change the password",
+        "Locked notes and recordings are saved encrypted with it. Write it down: without it they can't be restored from the backup. On this phone you keep using your fingerprint or PIN.", "Save", true, { password = false },
+    ) { p ->
+        notes.setPassword(p)
+        model.message = Message("Password saved")
+        null
+    }
+    if (noPassword) ConfirmDialog("Remove password?", "Locked items are deleted from the backup folder. They stay on this phone.", "Remove", true, { noPassword = false }) { notes.removePassword() }
     if (stop) ConfirmDialog("Turn off backup?", "The files already in the folder stay there.", "Turn off", onDismiss = { stop = false }) { notes.chooseBackup(null) }
 }
 

@@ -108,6 +108,7 @@ fun EditorScreen(model: NotesModel) {
                 title = { Text(note.folder.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = { IconButton(model::closeEditor) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    ReminderButton(model, note)
                     IconButton(model::undo, enabled = remember(steps) { model.history.canUndo }) { Icon(painterResource(R.drawable.undo), "Undo") }
                     IconButton(model::redo, enabled = remember(steps) { model.history.canRedo }) { Icon(painterResource(R.drawable.redo), "Redo") }
                     Box {
@@ -115,6 +116,7 @@ fun EditorScreen(model: NotesModel) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
                             DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
+                            DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
                             DropdownMenuItem({ Text("Share") }, { menu = false; model.saveNow(); model.notes[note.id]?.let { share(context, model.store, listOf(it)) } })
                             DropdownMenuItem({ Text("Delete") }, {
                                 menu = false
@@ -222,6 +224,7 @@ private fun Fields(model: NotesModel, note: Note, shown: Shown?, modifier: Modif
                     field()
                 },
             )
+            ReminderLine(note, Modifier.padding(top = 12.dp))
             AttachmentList(model, note)
             // Tippen unter dem Text schreibt am Ende weiter.
             Box(

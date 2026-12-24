@@ -202,6 +202,7 @@ fun PlayerScreen(model: NotesModel) {
                 title = { Text(note.folder.substringAfterLast('/').ifEmpty { "Recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(model::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    ReminderButton(model, note)
                     if (model.canCut(file)) TextButton({ model.cut(note.id, file) }) { Text("Edit") }
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
@@ -209,6 +210,7 @@ fun PlayerScreen(model: NotesModel) {
                             DropdownMenuItem({ Text("Rename") }, { menu = false; model.renaming = note.id })
                             DropdownMenuItem({ Text(if (note.pinned) "Unpin" else "Pin") }, { menu = false; model.pin(setOf(note.id)) })
                             DropdownMenuItem({ Text("Move to folder") }, { menu = false; move = true })
+                            DropdownMenuItem({ Text(if (note.locked) "Remove lock" else "Lock") }, { menu = false; model.lock(setOf(note.id)) })
                             DropdownMenuItem({ Text("Share") }, { menu = false; share(context, model.store, listOf(note)) })
                             DropdownMenuItem({ Text("Delete") }, { menu = false; model.back(); model.trash(setOf(note.id)) })
                         }
@@ -222,6 +224,7 @@ fun PlayerScreen(model: NotesModel) {
             Box(Modifier.size(112.dp).background(colors.surfaceContainerHigh, CircleShape), Alignment.Center) { Icon(painterResource(R.drawable.mic), null, Modifier.size(52.dp), tint = colors.primary) }
             NameField(note.id, note.title) { model.rename(note.id, it) }
             Text(DateUtils.formatDateTime(context, note.created, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR), Modifier.padding(top = 6.dp), color = colors.onSurfaceVariant)
+            ReminderLine(note, Modifier.padding(top = 8.dp))
             Spacer(Modifier.weight(1f))
             Text(clock(at.toLong()), style = MaterialTheme.typography.displayMedium.merge(DIGITS).copy(fontWeight = FontWeight.Light))
             Slider(if (length > 0) (at.toFloat() / length).coerceIn(0f, 1f) else 0f, { seek((it * length).toInt()) }, Modifier.padding(top = 12.dp), enabled = length > 0)
@@ -313,6 +316,7 @@ fun RecordingRow(model: NotesModel, note: Note, selected: Boolean, showFolder: B
                 ).joinToString(" · "),
                 Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = colors.outline,
             )
+            if (!trash) ReminderLine(note, Modifier.padding(top = 4.dp))
         }
     }
 }
