@@ -2,7 +2,6 @@ package com.xaytag.app.ui
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -11,12 +10,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +40,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -56,21 +48,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.xaytag.app.R
@@ -244,7 +230,7 @@ fun PictureViewer(model: NotesModel, list: List<Attachment>, start: Int) {
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, key = { list[it].file }, pageSpacing = 16.dp) { ZoomPicture(model.store, list[it]) }
+        HorizontalPager(pager, key = { list[it].file }, pageSpacing = 16.dp) { ZoomPicture(model.store, list[it], model::closeView) }
         Row(Modifier.fillMaxWidth().background(Color(0x99000000)).statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ model.closeView() }) { Icon(painterResource(R.drawable.close), "Close picture", tint = Color.White) }
             Text(list[pager.currentPage].name, Modifier.weight(1f).padding(horizontal = 8.dp), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -255,47 +241,17 @@ fun PictureViewer(model: NotesModel, list: List<Attachment>, start: Int) {
 }
 
 @Composable
-private fun ZoomPicture(store: Attachments, a: Attachment) {
+private fun ZoomPicture(store: Attachments, a: Attachment, close: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     val image by produceState(store.cached(a, 3000), a) {
         value = store.picture(a, 3000)
         failed = value == null
     }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    fun zoomTo(target: Float, at: Offset, pan: Offset = Offset.Zero) {
-        val new = target.coerceIn(1f, 8f)
-        val c = at - Offset(size.width / 2f, size.height / 2f)
-        val moved = (offset - c) * (new / scale) + c + pan
-        val x = size.width * (new - 1) / 2
-        val y = size.height * (new - 1) / 2
-        scale = new
-        offset = Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
-    }
-    Box(
-        Modifier.fillMaxSize().onSizeChanged { size = it }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoomTo(if (scale > 1.05f) 1f else 2.5f, it) }) }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val fingers = event.changes.count { it.pressed }
-                        if (fingers > 0 && (scale > 1.01f || fingers > 1)) {
-                            val center = event.calculateCentroid(useCurrent = false)
-                            if (center != Offset.Unspecified) zoomTo(scale * event.calculateZoom(), center, event.calculatePan())
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            },
-        Alignment.Center,
-    ) {
+    ZoomBox(close) {
         val shown = image
         if (shown != null) Image(
             shown.asImageBitmap(), a.name,
-            Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
+            Modifier.fillMaxSize(),
         ) else if (failed) Text("This picture can't be shown.", color = Color.White) else CircularProgressIndicator(color = Color.White)
     }
 }

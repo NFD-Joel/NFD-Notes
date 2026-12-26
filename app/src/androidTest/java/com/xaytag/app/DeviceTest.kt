@@ -58,9 +58,11 @@ class DeviceTest {
         }
     }
 
-    private fun waitFor(what: String, ok: () -> Boolean) {
+    private fun waitFor(what: String, ok: () -> Boolean) = waitFor({ what }, ok)
+    /** Der Text entsteht erst am Ende, damit er den letzten Stand nennt. */
+    private fun waitFor(what: () -> String, ok: () -> Boolean) {
         repeat(60) { if (ok()) return else Thread.sleep(250) }
-        throw AssertionError(what)
+        throw AssertionError(what())
     }
 
     private fun launch() {
@@ -94,6 +96,7 @@ class DeviceTest {
     }
     private fun see(text: String) = assertTrue("'$text' nicht sichtbar", device.wait(Until.hasObject(By.textContains(text)), 10_000))
     private fun field(i: Int) = device.wait(Until.findObjects(By.clazz("android.widget.EditText")), 8000).sortedBy { it.visibleBounds.top }[i]
+    private fun shows(text: String) = waitFor({ "zeigt '${field(1).text}' statt '$text'" }) { field(1).text == text }
     private fun body() = main { app.notes.all!!.first { it.trashed == null } }.body
     private fun keys(text: String) {
         inst.sendStringSync(text)
@@ -869,19 +872,19 @@ class DeviceTest {
         field(1).click()
         tap("Bold")
         keys("sehr wichtig ")
-        assertEquals("sehr wichtig ", field(1).text)
+        shows("sehr wichtig ")
         shot("29-bold")
         tap("Bold")
         keys("normal")
-        waitFor("falsch: ${body()}") { body() == "**sehr wichtig** normal" }
-        assertEquals("sehr wichtig normal", field(1).text)
+        waitFor({ "falsch: ${body()}" }) { body() == "**sehr wichtig** normal" }
+        shows("sehr wichtig normal")
         repeat(8) { device.pressDelete() }
-        waitFor("falsch gelöscht: ${body()}") { body() == "**sehr wichti**" }
+        waitFor({ "falsch gelöscht: ${body()}" }) { body() == "**sehr wichti**" }
         enter()
         tap("Heading")
         keys("Titel")
-        waitFor("Überschrift: ${body()}") { body() == "**sehr wichti**\n# Titel" }
-        assertEquals("sehr wichti\nTitel", field(1).text)
+        waitFor({ "Überschrift: ${body()}" }) { body() == "**sehr wichti**\n# Titel" }
+        shows("sehr wichti\nTitel")
         // Lange drücken wählt ein Wort, dann unfett
         val f = field(1).visibleBounds
         device.swipe(f.left + 200, f.top + 30, f.left + 200, f.top + 30, 200)
@@ -889,6 +892,21 @@ class DeviceTest {
         shot("30-selected")
         tap("Bold")
         waitFor("nicht aufgeteilt: ${body()}") { body().startsWith("sehr **wichti**") || body().startsWith("**sehr** wichti") }
+    }
+
+    /** Schnelles Tippen und Löschen, damit im Editor nichts verloren geht. */
+    @Test fun fastTyping() {
+        launch()
+        tap("New note")
+        field(1).click()
+        repeat(12) { n ->
+            keys("Wort$n normal")
+            shows("Wort$n normal")
+            repeat(7) { device.pressDelete() }
+            shows("Wort$n")
+            repeat("Wort$n".length) { device.pressDelete() }
+            shows("")
+        }
     }
 
     @Test fun sharedPictureAndViewer() {
@@ -911,7 +929,9 @@ class DeviceTest {
         tap(a.name)
         obj("Close picture")
         shot("24-viewer")
-        tap("Close picture")
+        // Nach unten wischen schließt das Bild.
+        device.swipe(device.displayWidth / 2, device.displayHeight * 35 / 100, device.displayWidth / 2, device.displayHeight * 70 / 100, 12)
+        assertTrue(device.wait(Until.gone(By.desc("Close picture")), 4000))
         tap("Back")
         see("1 attachment")
         shot("25-list")
