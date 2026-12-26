@@ -1,0 +1,2 @@
+--------- beginning of main
+12-26 13:54:44.460  2232  2250 E NFD     : Startbildschirm vorher true, nachher true; App bleibt offen: true
