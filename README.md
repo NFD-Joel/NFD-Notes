@@ -2,7 +2,7 @@
 
 Notizen für Android 11+ und GrapheneOS. Läuft ganz ohne Server, ohne Internet und ohne Google-Dienste. Das Mikrofon wird nur für Aufnahmen gebraucht.
 
-**Stand:** 0.5, frühe Testversion. Richte gleich die Sicherung ein.
+**Stand:** 0.6, frühe Testversion. Richte gleich die Sicherung ein.
 
 - App-Icon in 16 Farben, wählbar in den Einstellungen
 - Text mit Formatierung beim Schreiben, Checklisten, Links

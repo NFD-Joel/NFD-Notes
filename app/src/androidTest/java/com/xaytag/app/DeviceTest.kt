@@ -911,7 +911,9 @@ class DeviceTest {
         tap(a.name)
         obj("Close picture")
         shot("24-viewer")
-        tap("Close picture")
+        // Nach unten wischen schließt das Bild.
+        device.swipe(device.displayWidth / 2, device.displayHeight * 35 / 100, device.displayWidth / 2, device.displayHeight * 70 / 100, 12)
+        assertTrue(device.wait(Until.gone(By.desc("Close picture")), 4000))
         tap("Back")
         see("1 attachment")
         shot("25-list")
