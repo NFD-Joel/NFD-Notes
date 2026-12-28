@@ -450,7 +450,7 @@ class DeviceTest {
         fun send(title: String, text: String, append: Boolean) = context.startActivity(Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName).putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text).putExtra("com.xaytag.notes.APPEND", append).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         launch(); send("Einkaufsliste", "- [ ] Milch\n- [ ] Brot", true); waitFor("neue Liste") { main { app.notes.all!!.count { it.trashed == null } } == 1 }; assertEquals("- [ ] Milch\n- [ ] Brot", body()); shot("70-liste-neu")
         val id = main { app.notes.all!!.first { it.trashed == null }.id }; tap("Back"); Thread.sleep(1000); main { app.notes.change(listOf(id)) { it.copy(body = "- [x] Milch\n- [ ] Brot") } }; Thread.sleep(500)
-        send("Lista de compras", "- [ ] Butter\n- [ ] milch", true); see("Butter added"); shot("71-liste-ergaenzt"); assertEquals("- [ ] Milch\n- [ ] Brot\n- [ ] Butter", body())
+        send("Lista de compras", "- [ ] Butter\n- [ ] milch", true); see("Butter, Milch added"); shot("71-liste-ergaenzt"); assertEquals("- [ ] Milch\n- [ ] Brot\n- [ ] Butter", body())
         tap("Undo"); waitFor("Rückgängig") { body() == "- [x] Milch\n- [ ] Brot" }; assertEquals(1, main { app.notes.all!!.count { it.trashed == null } })
     }
 
