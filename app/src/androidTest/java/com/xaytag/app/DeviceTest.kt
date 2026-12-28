@@ -45,6 +45,8 @@ class DeviceTest {
 
     @Before fun setUp() {
         device.pressHome()
+        // Der Startbildschirm des Emulators hängt manchmal
+        device.wait(androidx.test.uiautomator.Until.findObject(By.pkg("android").text("Wait")), 1500)?.click()
         waitFor("nicht geladen") { main { app.notes.all } != null }
         main {
             app.notes.chooseBackup(null)
@@ -422,6 +424,15 @@ class DeviceTest {
         val photo = after.flatMap { it.files }.single()
         assertTrue(kept.contentEquals(app.notes.store.file(photo).readBytes()))
         assertTrue(uri.toString().contains("NotizenTest"))
+    }
+
+    /** Klaus legt Listen an und setzt etwas auf eine vorhandene. */
+    @Test fun listFromKlaus() {
+        fun send(title: String, text: String, append: Boolean) = context.startActivity(Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName).putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text).putExtra("com.xaytag.notes.APPEND", append).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        launch(); send("Einkaufsliste", "- [ ] Milch\n- [ ] Brot", true); waitFor("neue Liste") { main { app.notes.all!!.count { it.trashed == null } } == 1 }; assertEquals("- [ ] Milch\n- [ ] Brot", body()); shot("70-liste-neu")
+        val id = main { app.notes.all!!.first { it.trashed == null }.id }; tap("Back"); Thread.sleep(1000); main { app.notes.change(listOf(id)) { it.copy(body = "- [x] Milch\n- [ ] Brot") } }; Thread.sleep(500)
+        send("Lista de compras", "- [ ] Butter\n- [ ] milch", true); see("Butter added"); shot("71-liste-ergaenzt"); assertEquals("- [ ] Milch\n- [ ] Brot\n- [ ] Butter", body())
+        tap("Undo"); waitFor("Rückgängig") { body() == "- [x] Milch\n- [ ] Brot" }; assertEquals(1, main { app.notes.all!!.count { it.trashed == null } })
     }
 
     @Test fun sharedText() {

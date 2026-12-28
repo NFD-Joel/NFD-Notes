@@ -32,6 +32,10 @@ import com.xaytag.app.core.Note
 import com.xaytag.app.core.REPEATS
 import com.xaytag.app.core.repeatFor
 import com.xaytag.app.core.repeatKind
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -151,6 +155,25 @@ fun ReminderDialog(note: Note, onDismiss: () -> Unit, onSave: (Long?, String) ->
     }
     if (pickDate) {
         val state = rememberDatePickerState(at.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+        // Ein anderes Jahr behält Tag und Monat. Von sich aus würde Android nur dorthin blättern und den alten Tag gewählt lassen.
+        LaunchedEffect(state) {
+            fun date(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+            var shown = YearMonth.from(date(state.displayedMonthMillis))
+            snapshotFlow { state.displayedMonthMillis }.collect { ms ->
+                val now = YearMonth.from(date(ms))
+                val months = ChronoUnit.MONTHS.between(shown, now)
+                shown = now
+                val picked = state.selectedDateMillis?.let(::date)
+                // Ganze Jahre auf einmal gibt es nur über die Jahresliste, Blättern geht Monat für Monat.
+                if (months == 0L || months % 12 != 0L || picked == null || picked.year == now.year) return@collect
+                val same = picked.withYear(now.year)
+                state.selectedDateMillis = same.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                if (YearMonth.from(same) != now) {
+                    shown = YearMonth.from(same)
+                    state.displayedMonthMillis = same.withDayOfMonth(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }
+            }
+        }
         DatePickerDialog(
             { pickDate = false },
             {

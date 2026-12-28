@@ -67,9 +67,11 @@ class AppActivity : ComponentActivity() {
             .filter { it.scheme == "content" && it.authority != "$packageName.files" }.take(50)
         if (text.isEmpty() && uris.isEmpty()) return
         val title = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().take(200)
+        val append = intent.getBooleanExtra("com.xaytag.notes.APPEND", false)
         intent.action = null
         lifecycleScope.launch {
             snapshotFlow { model.notes.all }.first { it != null }
+            if (append && model.append(title, text)) return@launch
             model.new(text, title, uris)
         }
     }

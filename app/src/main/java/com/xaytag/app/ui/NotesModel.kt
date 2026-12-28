@@ -29,6 +29,7 @@ import com.xaytag.app.core.continueList
 import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
 import com.xaytag.app.core.parseChecks
+import com.xaytag.app.core.sameList
 import com.xaytag.app.core.toBody
 import com.xaytag.app.core.typed
 import com.xaytag.app.data.Sound
@@ -355,6 +356,21 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         notes.put(listOf(note))
         open(note.id, uris.isEmpty())
         attach(uris)
+    }
+
+    /** Setzt Punkte auf eine vorhandene Checkliste mit diesem Namen und öffnet sie. false: Es gibt keine. */
+    fun append(title: String, text: String): Boolean {
+        val new = parseChecks(text)?.filter { it.text.isNotBlank() } ?: return false
+        saveNow()
+        val note = notes.all.orEmpty().filter { it.trashed == null && !it.locked && !it.recording && parseChecks(it.body) != null && sameList(it.heading, title) }.maxByOrNull { it.modified } ?: return false
+        val now = parseChecks(note.body)!!
+        // Steht es schon offen darauf, nicht doppelt. Abgehaktes wird wieder offen.
+        val add = new.filter { n -> now.none { it.text.equals(n.text, true) } }
+        val list = now.map { c -> if (c.done && new.any { it.text.equals(c.text, true) }) c.copy(done = false) else c }
+        notes.change(listOf(note.id), touch = true) { it.copy(body = (list + add).toBody()) }
+        open(note.id)
+        message = Message(if (add.isEmpty()) "Already on the list" else "${add.joinToString { it.text }} added") { val id = note.id; if (openId == id) saveNow(); notes.change(listOf(id)) { it.copy(body = note.body) }; if (openId == id) open(id) }
+        return true
     }
 
     fun open(id: String, new: Boolean = false) {
