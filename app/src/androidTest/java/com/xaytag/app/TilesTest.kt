@@ -29,7 +29,9 @@ class TilesTest {
         device.openQuickSettings(); Thread.sleep(2500); device.takeScreenshot(File(shots, "tiles.png")); device.pressHome()
         for (t in TILES) {
             device.pressHome(); Thread.sleep(1200)
-            device.executeShellCommand("cmd statusbar click-tile ${context.packageName}/${t.type.name}")
+            // Wirklich antippen, wie der Nutzer
+            device.openQuickSettings(); val label = device.wait(Until.findObject(By.pkg("com.android.systemui").text(t.name)), 10_000) ?: device.findObject(By.pkg("com.android.systemui").descContains(t.name)); Thread.sleep(800)
+            label.click()
             val up = device.wait(Until.hasObject(By.pkg(context.packageName)), 15_000); Thread.sleep(2500)
             device.takeScreenshot(File(shots, "tile-${t.type.simpleName}.png")); assertTrue(t.name, up || t.type.simpleName == "ReceiptTile")
         }
