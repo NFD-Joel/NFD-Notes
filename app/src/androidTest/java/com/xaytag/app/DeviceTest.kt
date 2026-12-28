@@ -434,7 +434,8 @@ class DeviceTest {
     private fun stranger(action: String): String = inst.uiAutomation.executeShellCommandRwe("content call --uri content://${context.packageName}.klaus --method add --arg $action --extra title:s:Fremd").let { p -> p[1].close(); android.os.ParcelFileDescriptor.AutoCloseInputStream(p[0]).use { it.readBytes() }; android.os.ParcelFileDescriptor.AutoCloseInputStream(p[2]).use { String(it.readBytes()) } }
     @Test fun klausEntersDirectly() {
         fun b(title: String, text: String, append: Boolean = false) = android.os.Bundle().apply { putString(Intent.EXTRA_SUBJECT, title); putString(Intent.EXTRA_TEXT, text); putBoolean("com.xaytag.notes.APPEND", append) }
-        fun live() = main { app.notes.all!!.filter { it.trashed == null } }; val vor = live().size
+        fun live() = main { app.notes.all!!.filter { it.trashed == null } }
+        val vor = live().size
         assertTrue("SecurityException" in stranger("android.intent.action.SEND")); assertEquals(vor, live().size)
         val r = door(Intent.ACTION_SEND, b("Einkaufsliste", "- [ ] Milch\n- [ ] Brot")); assertEquals("Einkaufsliste", r.getString("title")); assertEquals("Milch, Brot", r.getString("text")); showKlaus(r); see("Brot")
         // Die Liste ist gerade offen: Klaus' Punkte dürfen nicht verloren gehen
