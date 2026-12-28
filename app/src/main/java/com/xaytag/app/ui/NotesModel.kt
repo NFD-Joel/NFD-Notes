@@ -467,6 +467,9 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
         }
     }
 
+    /** Eine Kachel will aufnehmen, die Ansicht fragt vorher nach dem Mikrofon. */
+    var wantRecord by mutableStateOf(false)
+
     fun showRecorder() {
         closeEditor()
         screen = Screen.RECORDER
