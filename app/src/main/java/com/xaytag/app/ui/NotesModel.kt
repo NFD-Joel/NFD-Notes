@@ -29,7 +29,6 @@ import com.xaytag.app.core.continueList
 import com.xaytag.app.core.find
 import com.xaytag.app.core.inFolder
 import com.xaytag.app.core.parseChecks
-import com.xaytag.app.core.sameList
 import com.xaytag.app.core.toBody
 import com.xaytag.app.core.typed
 import com.xaytag.app.data.Sound
@@ -64,7 +63,12 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
     val store get() = notes.store
     val recorder = app.recorder
 
+    private val before: () -> Unit = { saveNow() }
+    private val after: (String) -> Unit = { outside(it) }
+
     init {
+        app.beforeOutside = before
+        app.afterOutside = after
         // Android darf die App beenden, während die Kamera offen ist. Danach geht es in derselben Notiz weiter.
         saved.get<String>("open")?.let { id ->
             viewModelScope.launch {
@@ -360,17 +364,26 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
 
     /** Setzt Punkte auf eine vorhandene Checkliste mit diesem Namen und öffnet sie. false: Es gibt keine. */
     fun append(title: String, text: String): Boolean {
-        val new = parseChecks(text)?.filter { it.text.isNotBlank() } ?: return false
         saveNow()
-        val note = notes.all.orEmpty().filter { it.trashed == null && !it.locked && !it.recording && parseChecks(it.body) != null && sameList(it.heading, title) }.maxByOrNull { it.modified } ?: return false
-        val now = parseChecks(note.body)!!
-        // Steht es schon offen darauf, nicht doppelt. Abgehaktes wird wieder offen.
-        val add = new.filter { n -> now.none { it.text.equals(n.text, true) } }
-        val list = now.map { c -> if (c.done && new.any { it.text.equals(c.text, true) }) c.copy(done = false) else c }
-        notes.change(listOf(note.id), touch = true) { it.copy(body = (list + add).toBody()) }
-        open(note.id)
-        message = Message(if (add.isEmpty()) "Already on the list" else "${add.joinToString { it.text }} added") { val id = note.id; if (openId == id) saveNow(); notes.change(listOf(id)) { it.copy(body = note.body) }; if (openId == id) open(id) }
+        val a = notes.addToList(title, text) ?: return false
+        open(a.id)
+        val fresh = a.new + a.reopened
+        message = Message(if (fresh.isEmpty()) "Already on the list" else "${fresh.joinToString()} added") { if (openId == a.id) saveNow(); notes.takeBack(a); if (openId == a.id) open(a.id) }
         return true
+    }
+
+    /** Aus der Meldung von Klaus. */
+    fun show(id: String) {
+        if (notes[id]?.takeIf { it.trashed == null } == null) { message = Message("This note no longer exists"); return }
+        viewing = null
+        saveNow()
+        closeAll()
+        open(id)
+    }
+
+    private fun outside(id: String) {
+        if (openId != id || screen != Screen.EDITOR) return
+        if (notes[id]?.trashed == null) open(id) else closeEditor()
     }
 
     fun open(id: String, new: Boolean = false) {
@@ -642,6 +655,9 @@ class NotesModel(application: Application, private val saved: SavedStateHandle) 
     }
 
     override fun onCleared() {
+        // Eine neue Ansicht kann schon übernommen haben
+        if (app.beforeOutside === before) app.beforeOutside = {}
+        if (app.afterOutside === after) app.afterOutside = {}
         saveNow()
         Sound.stop()
         cutting?.close()

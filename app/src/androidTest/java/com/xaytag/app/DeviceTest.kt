@@ -426,6 +426,23 @@ class DeviceTest {
         assertTrue(uri.toString().contains("NotizenTest"))
     }
 
+    private fun door(action: String?, extras: android.os.Bundle, method: String = "add") = context.contentResolver.call(android.net.Uri.parse("content://${context.packageName}.klaus"), method, action, extras)!!
+    private fun undoKlaus(r: android.os.Bundle) = door(null, android.os.Bundle().apply { putString("undo", r.getString("undo")) }, "undo")
+    private fun showKlaus(r: android.os.Bundle) = context.startActivity(Intent("com.xaytag.app.SHOW", android.net.Uri.fromParts("klaus", r.getString("id"), null)).setClassName(context.packageName, "com.xaytag.app.AppActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    /** Jede andere App wird abgewiesen, hier die Shell. */
+    private fun stranger(action: String): String = inst.uiAutomation.executeShellCommandRwe("content call --uri content://${context.packageName}.klaus --method add --arg $action --extra title:s:Fremd").let { p -> p[1].close(); android.os.ParcelFileDescriptor.AutoCloseInputStream(p[0]).use { it.readBytes() }; android.os.ParcelFileDescriptor.AutoCloseInputStream(p[2]).use { String(it.readBytes()) } }
+    @Test fun klausEntersDirectly() {
+        fun b(title: String, text: String, append: Boolean = false) = android.os.Bundle().apply { putString(Intent.EXTRA_SUBJECT, title); putString(Intent.EXTRA_TEXT, text); putBoolean("com.xaytag.notes.APPEND", append) }
+        fun live() = main { app.notes.all!!.filter { it.trashed == null } }; val vor = live().size
+        assertTrue("SecurityException" in stranger("android.intent.action.SEND")); assertEquals(vor, live().size)
+        val r = door(Intent.ACTION_SEND, b("Einkaufsliste", "- [ ] Milch\n- [ ] Brot")); assertEquals("Einkaufsliste", r.getString("title")); assertEquals("Milch, Brot", r.getString("text")); showKlaus(r); see("Brot")
+        // Die Liste ist gerade offen: Klaus' Punkte dürfen nicht verloren gehen
+        val a = door(Intent.ACTION_SEND, b("lista de compras", "- [ ] Butter\n- [ ] milch", true)); assertEquals("Added to Einkaufsliste", a.getString("title")); assertEquals("Butter", a.getString("text")); see("Butter"); shot("72-klaus-liste")
+        device.pressBack(); device.pressBack(); Thread.sleep(800); assertEquals("- [ ] Milch\n- [ ] Brot\n- [ ] Butter", live().first { it.id == a.getString("id") }.body)
+        undoKlaus(a); assertEquals("- [ ] Milch\n- [ ] Brot", live().first { it.id == a.getString("id") }.body); undoKlaus(r); assertEquals(vor, live().size)
+        val n = door(Intent.ACTION_SEND, b("", "Der Schlüssel ist bei Ana")); assertEquals("Note saved", n.getString("title")); assertNull(door(Intent.ACTION_SEND, b("Einkaufsliste", "- [ ] ")).getString("id"))
+    }
+
     /** Klaus legt Listen an und setzt etwas auf eine vorhandene. */
     @Test fun listFromKlaus() {
         fun send(title: String, text: String, append: Boolean) = context.startActivity(Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName).putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text).putExtra("com.xaytag.notes.APPEND", append).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import com.xaytag.app.data.Door
 import com.xaytag.app.data.Reminders
 import com.xaytag.app.ui.NotesModel
 import com.xaytag.app.ui.Root
@@ -56,6 +57,15 @@ class AppActivity : ComponentActivity() {
             lifecycleScope.launch {
                 snapshotFlow { model.notes.all }.first { it != null }
                 model.openReminder(id)
+            }
+            return
+        }
+        if (intent.action == Door.SHOW) {
+            val id = intent.data?.schemeSpecificPart ?: return
+            intent.action = null
+            lifecycleScope.launch {
+                snapshotFlow { model.notes.all }.first { it != null }
+                model.show(id)
             }
             return
         }

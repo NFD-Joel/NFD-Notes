@@ -15,6 +15,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- Um zu prüfen, ob wirklich Klaus etwas einträgt -->
+    <queries>
+        <package android:name="com.xaytag.voice" />
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -294,5 +299,11 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- Klaus trägt hier direkt ein. Wer hereindarf, prüft data/Door.kt. -->
+        <provider
+            android:name="com.xaytag.app.data.KlausDoor"
+            android:authorities="com.xaytag.notes.klaus"
+            android:exported="true" />
     </application>
 </manifest>
