@@ -112,6 +112,8 @@ fun SettingsScreen(model: NotesModel) {
                 )
             }
             item { ListItem({ Text("Import files") }, Modifier.clickable { open { filePicker.launch(arrayOf("text/*", "application/octet-stream")) } }) }
+            item { Header("Quick settings tiles") }
+            item { TileList { model.message = Message(it) } }
             item { Header("Trash") }
             item {
                 Box {

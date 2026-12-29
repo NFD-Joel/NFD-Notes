@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import com.xaytag.app.data.Door
 import com.xaytag.app.data.Reminders
 import com.xaytag.app.ui.NotesModel
 import com.xaytag.app.ui.Root
@@ -59,6 +60,26 @@ class AppActivity : ComponentActivity() {
             }
             return
         }
+        if (intent.action == Door.SHOW) {
+            val id = intent.data?.schemeSpecificPart ?: return
+            intent.action = null
+            lifecycleScope.launch {
+                snapshotFlow { model.notes.all }.first { it != null }
+                model.show(id)
+            }
+            return
+        }
+        // Von einer Kachel
+        if (intent.action == NOTE || intent.action == CHECKLIST || intent.action == RECORD) {
+            val what = intent.action
+            intent.action = null
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+            lifecycleScope.launch {
+                snapshotFlow { model.notes.all }.first { it != null }
+                if (what == RECORD) model.wantRecord = true else { model.new(); if (what == CHECKLIST) model.startChecks() }
+            }
+            return
+        }
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(500_000).orEmpty()
         // Nur Adressen anderer Apps annehmen, nie Pfade zu eigenen Dateien.
@@ -74,5 +95,11 @@ class AppActivity : ComponentActivity() {
             if (append && model.append(title, text)) return@launch
             model.new(text, title, uris)
         }
+    }
+
+    companion object {
+        const val NOTE = "com.xaytag.app.NOTE"
+        const val CHECKLIST = "com.xaytag.app.CHECKLIST"
+        const val RECORD = "com.xaytag.app.RECORD"
     }
 }

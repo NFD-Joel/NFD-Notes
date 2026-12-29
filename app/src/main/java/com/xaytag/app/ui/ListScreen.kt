@@ -122,6 +122,8 @@ fun Root(model: NotesModel) {
             model.message = Message("Recording saved", "Rename") { model.renaming = id }
         }
     }
+    val record = rememberRecord(model, true)
+    LaunchedEffect(model.wantRecord) { if (model.wantRecord) { model.wantRecord = false; if (model.recorder.active) model.showRecorder() else record() } }
     val context = LocalContext.current
     LaunchedEffect(model.asking) { if (model.asking != null) (context as? Activity)?.let(model::unlock) }
     val current = model.current

@@ -15,6 +15,9 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
         private set
     lateinit var reminders: Reminders
         private set
+    /** Klaus ändert etwas, während eine Notiz offen sein kann: vorher sichern, danach neu lesen. */
+    var beforeOutside: () -> Unit = {}
+    var afterOutside: (String) -> Unit = {}
     private var visible = 0
 
     override fun onCreate() {
