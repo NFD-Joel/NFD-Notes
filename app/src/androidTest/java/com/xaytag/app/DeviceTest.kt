@@ -971,7 +971,7 @@ class DeviceTest {
         // Nach unten wischen schließt das Bild.
         device.swipe(device.displayWidth / 2, device.displayHeight * 35 / 100, device.displayWidth / 2, device.displayHeight * 70 / 100, 12)
         assertTrue(device.wait(Until.gone(By.desc("Close picture")), 4000))
-        tap("Back")
+        tap("Back"); Thread.sleep(1000); launch2()
         see("1 attachment")
         shot("25-list")
         // Notiz nur mit Bild bleibt erhalten
