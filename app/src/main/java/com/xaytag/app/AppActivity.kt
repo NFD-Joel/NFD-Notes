@@ -95,7 +95,7 @@ class AppActivity : ComponentActivity() {
         lifecycleScope.launch {
             snapshotFlow { model.notes.all }.first { it != null }
             if (!append || !model.append(title, text)) model.new(text, title, uris)
-            visit.start { model.screen != Screen.LIST || model.viewing != null }
+            visit.start { model.screen != com.xaytag.app.ui.Screen.LIST || model.viewing != null }
         }
     }
 
