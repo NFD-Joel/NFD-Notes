@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 
 class AppActivity : ComponentActivity() {
     private val model: NotesModel by viewModels()
+    private val visit = Visit(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,6 +32,7 @@ class AppActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        visit.end()
         handle(intent)
     }
 
@@ -92,8 +94,8 @@ class AppActivity : ComponentActivity() {
         intent.action = null
         lifecycleScope.launch {
             snapshotFlow { model.notes.all }.first { it != null }
-            if (append && model.append(title, text)) return@launch
-            model.new(text, title, uris)
+            if (!append || !model.append(title, text)) model.new(text, title, uris)
+            visit.start { model.screen != Screen.LIST || model.viewing != null }
         }
     }
 

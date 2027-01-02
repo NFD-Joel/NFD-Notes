@@ -463,6 +463,15 @@ class DeviceTest {
         waitFor("nicht angelegt") { main { app.notes.all!!.singleOrNull() }?.body == "https://example.org" }
     }
 
+    /** Aus einer anderen App geteilt: Ein Schritt zurück, und sie ist wieder da. */
+    @Test fun backToSender() {
+        launch()
+        context.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); waitFor("Einstellungen") { device.currentPackageName == "com.android.settings" }
+        context.startActivity(Intent(Intent.ACTION_SEND).setClass(context, AppActivity::class.java).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Beleg").putExtra(Intent.EXTRA_TEXT, "bezahlt").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        see("Beleg"); tap("Back"); waitFor("nicht zurück") { device.currentPackageName == "com.android.settings" }
+        assertEquals("bezahlt", main { app.notes.all!!.single() }.body)
+    }
+
     private fun jpeg(color: Int): ByteArray {
         val b = android.graphics.Bitmap.createBitmap(1200, 900, android.graphics.Bitmap.Config.ARGB_8888)
         android.graphics.Canvas(b).apply { drawColor(color); drawCircle(900f, 300f, 150f, android.graphics.Paint().apply { this.color = android.graphics.Color.YELLOW }) }
